@@ -344,10 +344,10 @@ def _write_csv(path: Path, cands: Sequence[Candidate], pnl: dict[str, float]) ->
                     c.exit_ts.isoformat() if c.exit_ts else "",
                     f"{c.score:.3f}",
                     f"{c.rr:.2f}",
-                    c.entry,
-                    c.initial_stop,
-                    c.stop,
-                    " ".join(f"{p}" for p, _ in c.targets),
+                    _px(c.entry),
+                    _px(c.initial_stop),
+                    _px(c.stop),
+                    " ".join(_px(p) for p, _ in c.targets),
                     c.exit_reason,
                     c.targets_hit,
                     f"{c.r:.3f}",
@@ -355,3 +355,7 @@ def _write_csv(path: Path, cands: Sequence[Candidate], pnl: dict[str, float]) ->
                     *[c.tags.get(t, "") for t in TAGS],
                 ]
             )
+
+
+def _px(x: float | None) -> str:
+    return "" if x is None else f"{x:.10g}"
