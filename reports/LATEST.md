@@ -1,12 +1,12 @@
 # Backtest: BTCUSDT, ETHUSDT, SOLUSDT
 
-**Period evaluated:** 2026-09-16 → 2026-12-14 (Cairo sessions) · **Generated:** 2026-12-15 16:06 UTC
+**Period evaluated:** 2026-03-01 → 2026-09-15 (Cairo sessions) · **Generated:** 2026-12-15 18:00 UTC
 
-## Verdict: NOT ENOUGH EVIDENCE
+## Verdict: NO EDGE OUT OF SAMPLE
 
-Only 19 out-of-sample trades (need at least 30). Test a longer period or more symbols before drawing any conclusion.
+Out-of-sample expectancy -0.249R over 33 trades. Do not trade this live.
 
-![equity curve](20261215-1510-BTCUSDT-ETHUSDT-SOLUSDT/equity.svg)
+![equity curve](20261215-1630-BTCUSDT-ETHUSDT-SOLUSDT/equity.svg)
 
 ## Results with the configured thresholds
 
@@ -14,9 +14,9 @@ Score ≥ 0.6, R:R ≥ 2.0, 0.5% risk per trade, max 3 open, 6/day, 2.0% daily l
 
 | Trades | Win rate | Avg win (R) | Avg loss (R) | Expectancy (R) | Profit factor | Net P&L | Return | Max drawdown | Sharpe | Sortino | Avg hold (h) |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| 11 | 18% | 3.18 | -1.00 | -0.237 | 0.70 | -333.97 | -1.3% | 3.4% | -0.83 | -1.27 | 10.7 |
+| 4 | 0% | 0.00 | -1.00 | -0.997 | 0.00 | -495.03 | -2.0% | 2.0% | -2.73 | -2.70 | 6.5 |
 
-Skipped by portfolio rules: already in a trade on the symbol: 25
+Skipped by portfolio rules: already in a trade on the symbol: 12
 
 ## Walk-forward (out-of-sample)
 
@@ -24,25 +24,24 @@ Skipped by portfolio rules: already in a trade on the symbol: 25
 
 | Fold | Train from | Test | Chosen score / R:R | How | Train exp. (R) | Train trades | Test trades | Test exp. (R) |
 |---|---|---|---|---|---|---|---|---|
-| 1 | 2026-09-16 | 2026-10-08 → 2026-10-30 | 0.5 / 1.5 | grid | +0.337 | 5 | 12 | -0.443 |
-| 2 | 2026-09-16 | 2026-10-30 → 2026-11-22 | 0.6 / 1.5 | grid | -0.043 | 7 | 7 | +0.429 |
-| 3 | 2026-09-16 | 2026-11-22 → 2026-12-14 | 0.6 / 1.5 | grid | -0.123 | 13 | 0 | n/a |
+| 1 | 2026-03-01 | 2026-04-19 → 2026-06-08 | 0.4 / 1.5 | grid | -0.998 | 5 | 17 | +0.005 |
+| 2 | 2026-03-01 | 2026-06-08 → 2026-07-28 | 0.4 / 3.0 | grid | +0.817 | 6 | 8 | -0.434 |
+| 3 | 2026-03-01 | 2026-07-28 → 2026-09-15 | 0.4 / 2.5 | grid | +0.123 | 18 | 8 | -0.604 |
 
 **All test folds together (out-of-sample):**
 
 | Trades | Win rate | Avg win (R) | Avg loss (R) | Expectancy (R) | Profit factor | Net P&L | Return | Max drawdown | Sharpe | Sortino | Avg hold (h) |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| 19 | 37% | 1.38 | -1.00 | -0.122 | 0.80 | -296.50 | -1.2% | 3.6% | -0.77 | -1.13 | 10.9 |
+| 33 | 21% | 2.54 | -1.00 | -0.249 | 0.67 | -1,052.57 | -4.2% | 6.0% | -1.29 | -2.08 | 5.6 |
 
-95% bootstrap interval for OOS expectancy: -0.674R to +0.562R
+95% bootstrap interval for OOS expectancy: -0.751R to +0.328R
 
-Best thresholds with hindsight on the whole period (in-sample): score ≥ 0.6, R:R ≥ 3.0 → +1.653R over 2 trades.
+Best thresholds with hindsight on the whole period (in-sample): score ≥ 0.4, R:R ≥ 3.0 → -0.070R over 20 trades.
 
 ## Warnings
 
-- **Overfitting risk:** the best thresholds chosen with hindsight earn +1.653R, but out of sample only -0.122R. Expect live results closer to the out-of-sample figure, or worse.
 - 20 threshold combinations were tried. The more you try, the more a good-looking result can be luck; trust the out-of-sample numbers, not the best in-sample ones, and do not keep re-tuning to the same data.
-- The configured thresholds produced only 11 trades: statistics on so few trades are very noisy.
+- The configured thresholds produced only 4 trades: statistics on so few trades are very noisy.
 - No GEX history was available, so the gamma component was missing (its weight was redistributed). Save `gex_snapshot` files going forward to test it.
 - No order-book history is available, so iceberg confirmation of absorption is absent in backtests (it is used live).
 
@@ -52,72 +51,67 @@ Best thresholds with hindsight on the whole period (in-sample): score ≥ 0.6, R
 
 | low_type | Trades | Win rate | Expectancy (R) | Profit factor |
 |---|---|---|---|---|
-| 3D+7D | 9 | 22% | -0.067 | 0.91 |
-| 3D | 2 | 0% | -1.000 | 0.00 |
+| 3D+7D | 3 | 0% | -0.996 | 0.00 |
+| 3D | 1 | 0% | -1.001 | 0.00 |
 
 **sweep**
 
 | sweep | Trades | Win rate | Expectancy (R) | Profit factor |
 |---|---|---|---|---|
-| no_follow_through reclaimed | 8 | 0% | -0.995 | 0.00 |
-| follow_through reclaimed | 3 | 67% | +1.784 | 6.35 |
+| follow_through reclaimed | 3 | 0% | -0.996 | 0.00 |
+| untested | 1 | 0% | -1.001 | 0.00 |
 
 **behavior**
 
 | behavior | Trades | Win rate | Expectancy (R) | Profit factor |
 |---|---|---|---|---|
-| responsive | 8 | 12% | -0.616 | 0.29 |
-| undetermined | 3 | 33% | +0.773 | 2.17 |
+| responsive | 3 | 0% | -0.996 | 0.00 |
+| not_tested | 1 | 0% | -1.001 | 0.00 |
 
 **absorption**
 
 | absorption | Trades | Win rate | Expectancy (R) | Profit factor |
 |---|---|---|---|---|
-| none | 8 | 25% | +0.048 | 1.06 |
-| confirmed | 3 | 0% | -0.998 | 0.00 |
+| none | 2 | 0% | -0.995 | 0.00 |
+| confirmed | 2 | 0% | -1.000 | 0.00 |
 
 **exhaustion**
 
 | exhaustion | Trades | Win rate | Expectancy (R) | Profit factor |
 |---|---|---|---|---|
-| low | 6 | 17% | -0.488 | 0.41 |
-| high | 5 | 20% | +0.065 | 1.08 |
+| high | 2 | 0% | -0.995 | 0.00 |
+| low | 2 | 0% | -1.000 | 0.00 |
 
 **divergence**
 
 | divergence | Trades | Win rate | Expectancy (R) | Profit factor |
 |---|---|---|---|---|
-| yes | 8 | 25% | +0.048 | 1.06 |
-| no | 3 | 0% | -0.998 | 0.00 |
+| yes | 2 | 0% | -0.995 | 0.00 |
+| no | 2 | 0% | -1.000 | 0.00 |
 
 **day_type**
 
 | day_type | Trades | Win rate | Expectancy (R) | Profit factor |
 |---|---|---|---|---|
-| neutral_center | 4 | 0% | -0.996 | 0.00 |
-| neutral_extreme | 3 | 33% | +0.771 | 2.16 |
-| non_trend | 2 | 0% | -0.992 | 0.00 |
-| double_distribution_trend | 1 | 0% | -1.000 | 0.00 |
-| normal_variation | 1 | 100% | +2.047 | n/a |
+| non_trend | 3 | 0% | -0.997 | 0.00 |
+| double_distribution_trend | 1 | 0% | -0.999 | 0.00 |
 
 **state**
 
 | state | Trades | Win rate | Expectancy (R) | Profit factor |
 |---|---|---|---|---|
-| balance | 7 | 29% | +0.200 | 1.28 |
-| imbalance_up | 3 | 0% | -1.002 | 0.00 |
-| imbalance_down | 1 | 0% | -1.000 | 0.00 |
+| balance | 4 | 0% | -0.997 | 0.00 |
 
 **gex**
 
 | gex | Trades | Win rate | Expectancy (R) | Profit factor |
 |---|---|---|---|---|
-| unknown | 11 | 18% | -0.237 | 0.71 |
+| unknown | 4 | 0% | -0.997 | 0.00 |
 
 ## Method
 
 - Data: Binance USD-M futures `aggTrades` (aggressor side included), prints merged per 1000 ms, price and side (volume at price, delta and highs/lows exact).
 - Each 5-minute bar close runs the live code (scanner, auction context, volume nodes, footprint, absorption, exhaustion, scoring). Setups passing the hard vetoes with score ≥ 0.3 and R:R ≥ 1.0 were simulated tick by tick: entry at the next print + 5 ticks, taker fee 0.050%; stop at the first print at or below it − 5 ticks; targets only when traded 1 tick(s) through, maker fee 0.020%; stop to breakeven after target 1.
 - Portfolio rules applied afterwards in signal order (see above).
-- Candidates per symbol: BTCUSDT: 1390, ETHUSDT: 790, SOLUSDT: 1050.
+- Candidates per symbol: BTCUSDT: 546, ETHUSDT: 404, SOLUSDT: 487.
 - Files: `trades.csv` (configured), `candidates.csv` (every simulated setup), `summary.json`.

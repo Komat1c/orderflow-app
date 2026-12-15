@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="260" font-family="sans-serif" font-size="11">
+<rect width="720" height="260" fill="#ffffff"/>
+<line x1="50" y1="85.4" x2="710" y2="85.4" stroke="#cccccc" stroke-dasharray="4 3"/>
+<text x="4" y="89.4" fill="#666">25,000</text>
+<text x="4" y="24" fill="#666">25,476</text><text x="4" y="230" fill="#666">23,947</text>
+<polyline fill="none" stroke="#2b59c3" stroke-width="2" points="50.0,85.4 50.0,102.4 588.6,119.5 695.4,136.5 710.0,153.4"/>
+<text x="60" y="252" fill="#2b59c3">■ Configured (score ≥ 0.6, R:R ≥ 2.0)</text>
+<polyline fill="none" stroke="#138a4a" stroke-width="2" points="195.1,85.4 195.1,102.6 221.7,119.7 221.9,136.7 225.3,153.4 228.7,143.4 259.7,160.3 260.5,177.1 277.1,163.1 286.1,179.9 309.8,196.6 312.7,121.9 312.7,93.0 312.7,20.0 324.2,37.5 325.4,54.9 326.7,72.2 348.3,89.3 418.5,106.5 419.1,123.9 419.5,140.5 422.3,157.1 444.8,173.9 524.5,190.6 527.2,207.6 534.3,149.1 554.5,166.0 588.6,182.8 592.7,146.5 598.7,163.4 661.7,180.2 695.4,196.9 696.2,213.5 696.8,230.0"/>
+<text x="280" y="252" fill="#138a4a">■ Walk-forward out-of-sample</text>
+</svg>
