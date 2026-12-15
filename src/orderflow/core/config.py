@@ -656,6 +656,7 @@ class RuntimeSettings(_Strict):
     candle_cache_path: str = "data/candles.sqlite"
     fast_start_from_cache: bool = False
     arena_enabled: bool = True
+    multi_strategy_live: bool = True
     arena_strategies: list[str] | None = None
     arena_starting_balance: Positive = 10000.0
 

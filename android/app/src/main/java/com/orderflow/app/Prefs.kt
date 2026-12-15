@@ -55,6 +55,8 @@ object Prefs {
     fun isTestnet(ctx: Context) = flag(ctx, "testnet", true)
     fun isBybitDemo(ctx: Context) = flag(ctx, "bybit_demo", false)
     fun isBybit(ctx: Context) = get(ctx, "venue", "binance_usdm") == "bybit_linear"
+    fun isMultiStrategyLive(ctx: Context) = flag(ctx, "multi_strategy_live", true)
+    fun isFastStart(ctx: Context) = flag(ctx, "fast_start_from_cache", true)
 
     fun symbols(ctx: Context): List<String> =
         get(ctx, "symbols", "BTCUSDT,ETHUSDT,SOLUSDT").split(",")
@@ -88,7 +90,6 @@ object Prefs {
         dest.mkdirs()
         for (name in ctx.assets.list(path) ?: emptyArray()) {
             val child = "$path/$name"
-            // Asset folders list their children; files list nothing.
             if (!ctx.assets.list(child).isNullOrEmpty()) {
                 copyAssets(ctx, child, File(dest, name))
             } else {
@@ -108,13 +109,29 @@ object Prefs {
 
     fun strategyLabel(name: String): String = when (name) {
         STANDARD_STRATEGY -> "Standard (score-based)"
-        "deep_sweep" -> "Deep sweep only (being tested)"
+        "deep_sweep" -> "Deep sweep only"
+        "mle2_maker" -> "MLE 2.0 Maker (Post-Only + Asia skip)"
+        "conservative" -> "Conservative (strict R:R)"
+        "active_reversal" -> "Active reversal"
+        "fast_test" -> "Fast test (demo/paper)"
         else -> name.replace('_', ' ').replaceFirstChar { it.uppercase() }
     }
 
     fun strategy(ctx: Context): String {
         val s = get(ctx, "strategy", STANDARD_STRATEGY)
         return if (s == STANDARD_STRATEGY || PROFILE_RE.matches(s)) s else STANDARD_STRATEGY
+    }
+
+    /** Strategies checked to run simultaneously (defaults to all bundled strategies). */
+    fun activeStrategies(ctx: Context): List<String> {
+        val all = strategies(ctx)
+        val raw = get(ctx, "active_strategies", "")
+        if (raw.isBlank()) return all
+        val picked = raw.split(",")
+            .map { it.trim() }
+            .filter { it == STANDARD_STRATEGY || PROFILE_RE.matches(it) }
+            .distinct()
+        return if (picked.isEmpty()) listOf(strategy(ctx)) else picked
     }
 
     /** The user's choices, layered over settings.yaml by the engine. */
@@ -124,6 +141,7 @@ object Prefs {
         val other = if (isBybit(ctx)) "binance_usdm" else "bybit_linear"
         val testnet = isTestnet(ctx)
         val bybitDemo = isBybitDemo(ctx)
+        val active = activeStrategies(ctx).joinToString(", ")
         val yaml = buildString {
             appendLine("# Written by the app's settings screen. Edits here are overwritten.")
             appendLine("app: {mode: ${if (isLive(ctx)) "live" else "paper"}}")
@@ -134,6 +152,10 @@ object Prefs {
             appendLine("  feed: ${if (flag(ctx, "demo", false)) "synthetic" else "binance"}")
             appendLine("  api_port: $API_PORT")
             appendLine("  strategy: ${strategy(ctx)}")
+            appendLine("  arena_enabled: true")
+            appendLine("  multi_strategy_live: ${isMultiStrategyLive(ctx)}")
+            appendLine("  fast_start_from_cache: ${isFastStart(ctx)}")
+            appendLine("  arena_strategies: [$active]")
             appendLine("screener: {enabled: ${flag(ctx, "scan_all", true)}}")
             appendLine("universe:")
             appendLine("  - {venue: $venue, symbols: [$symbols]}")

@@ -1,5 +1,4 @@
 "use strict";
-// Token comes from the URL fragment (#token=...). It is kept in memory only.
 const TOKEN = new URLSearchParams(location.hash.slice(1)).get("token") || "";
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -13,12 +12,26 @@ const px = (v) => {
   const minD = a >= 100 ? 2 : 0;
   return n.toLocaleString(undefined, { maximumFractionDigits: maxD, minimumFractionDigits: minD });
 };
-const signed = (v) => { const n = Number(v); return `<span class="${n >= 0 ? "pos" : "neg"} num">${n >= 0 ? "+" : ""}${num(n)}</span>`; };
+const signed = (v, suffix = "") => {
+  const n = Number(v || 0);
+  return `<span class="${n >= 0 ? "pos" : "neg"} num">${n >= 0 ? "+" : ""}${num(n)}${suffix}</span>`;
+};
 const time = (iso) => (iso ? new Date(iso.replace(" ", "T")).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "–");
+
+const STRAT_LABELS = {
+  standard: "Standard",
+  deep_sweep: "Deep Sweep",
+  mle2_maker: "MLE 2.0 Maker",
+  conservative: "Conservative",
+  active_reversal: "Active Reversal",
+  fast_test: "Fast Test",
+};
+const sLabel = (name) => STRAT_LABELS[name] || String(name || "standard").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 
 async function api(path, method = "GET", body) {
   const res = await fetch(`/api/${path}`, {
-    method, headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
+    method,
+    headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
@@ -27,84 +40,253 @@ async function api(path, method = "GET", body) {
 }
 
 function toast(msg) {
-  const t = $("toast"); t.textContent = msg; t.hidden = false;
-  clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), 3500);
+  const t = $("toast");
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => (t.hidden = true), 3200);
 }
 
 // ---------------------------------------------------------------- tabs
-document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => {
-  document.querySelectorAll("nav button, .tab").forEach((x) => x.classList.remove("active"));
-  b.classList.add("active"); $(`tab-${b.dataset.tab}`).classList.add("active");
+document.querySelectorAll("nav.bottom-nav button").forEach((b) => b.addEventListener("click", () => {
+  document.querySelectorAll("nav.bottom-nav button, .tab").forEach((x) => x.classList.remove("active"));
+  b.classList.add("active");
+  $(`tab-${b.dataset.tab}`).classList.add("active");
+  if (b.dataset.tab === "backtest") loadCacheStatus();
   refreshSlow();
 }));
 
-// ---------------------------------------------------------------- status + approvals
+// ---------------------------------------------------------------- state
 let lastStatus = null;
-const STRATEGY_LABELS = { standard: "standard strategy", deep_sweep: "deep sweep only" };
+let lastArena = null;
+let allHistoryRows = [];
+let historyFilter = "all";
 
+function setToggleBtn(el, on) {
+  el.textContent = on ? "ON" : "OFF";
+  el.className = `toggle-btn ${on ? "on" : "off"}`;
+}
+
+// ---------------------------------------------------------------- status + approvals
 function renderStatus(s) {
   lastStatus = s;
-  const mode = s.mode === "live" ? (s.testnet ? "LIVE · TESTNET" : "LIVE") : s.mode.toUpperCase();
-  $("mode").textContent = mode; $("mode").className = `badge ${s.mode === "live" ? "live" : "paper"}`;
-  const strat = STRATEGY_LABELS[s.strategy] || s.strategy || "standard";
-  $("phase").textContent = `${s.phase}${s.feed === "synthetic" ? " · demo data" : ""} · ${strat}`;
+  const mode = s.mode === "live"
+    ? (s.bybit_demo ? "LIVE · DEMO" : (s.testnet ? "LIVE · TESTNET" : "LIVE"))
+    : s.mode.toUpperCase();
+  $("mode").textContent = mode;
+  $("mode").className = `badge ${s.mode === "live" ? "live" : "paper"}`;
+
+  const activeList = s.active_strategies || [s.strategy || "standard"];
+  $("stratpill").textContent = `${activeList.length} ${activeList.length === 1 ? "strategy" : "strategies"}`;
+  $("phase").textContent = `${s.phase}${s.feed === "synthetic" ? " · demo data" : ""}`;
+
   const e = s.engine || {};
   $("ks").hidden = !e.kill_switch;
   const day = e.day || {};
   const hasEq = s.equity !== null && s.equity !== undefined && s.equity !== "";
   $("equity").textContent = hasEq ? num(s.equity) : "–";
-  // Today = equity now vs equity at the start of the Cairo session (includes open P&L).
-  $("today").innerHTML = hasEq && day.start_equity !== undefined && day.start_equity !== null ? signed(Number(s.equity) - Number(day.start_equity)) : "–";
+  $("today").innerHTML = hasEq && day.start_equity !== undefined && day.start_equity !== null
+    ? signed(Number(s.equity) - Number(day.start_equity))
+    : "–";
   $("count").textContent = day.trades_opened ?? "–";
 
-  $("ksflat").textContent = "";
-  $("settingsinfo").innerHTML = `Mode <b>${esc(mode)}</b> · strategy <b>${esc(strat)}</b> · approvals ${s.require_approval ? "required" : "off"} · Telegram ${s.telegram ? "on" : "off"}`;
+  setToggleBtn($("faststartbtn"), Boolean(s.fast_start_from_cache));
+  $("settingsinfo").innerHTML = `Mode <b>${esc(mode)}</b> · lead <b>${esc(sLabel(s.strategy))}</b> · active <b>${activeList.length}</b> · multi-live <b>${s.multi_strategy_live ? "ON" : "OFF"}</b> · approvals ${s.require_approval ? "on" : "off"} · Telegram ${s.telegram ? "on" : "off"}`;
+
   const blocked = e.blocked_symbols || [];
   $("blockedcard").hidden = blocked.length === 0;
-  $("blocked").innerHTML = blocked.map((b) => `<button data-unblock="${esc(b)}">Unblock ${esc(b)}</button>`).join(" ");
+  $("blocked").innerHTML = blocked.map((b) => `<button class="small-btn" data-unblock="${esc(b)}">Unblock ${esc(b)}</button>`).join(" ");
+
   const ap = s.approvals || [];
   $("approvals").hidden = ap.length === 0;
   $("approvals").innerHTML = ap.map((a) => `
-    <div class="card"><p><b>${esc(a.symbol)} long</b> needs approval: score ${num(a.score)}, R:R ${num(a.rr)}<br>
-    <span class="small muted">entry ~${esc(a.entry)} · stop ${esc(a.stop)} · targets ${a.targets.map(esc).join(", ")} · expires ${time(a.expires)}</span></p>
-    <div class="row gap"><button class="primary" data-approve="${esc(a.id)}">Approve</button><button data-reject="${esc(a.id)}">Reject</button></div></div>`).join("");
+    <div class="card">
+      <div class="row between">
+        <b>${esc(a.symbol)} long</b>
+        <span class="tag live-pill">${esc(sLabel(a.strategy))}</span>
+      </div>
+      <p class="small muted" style="margin-top:4px">score ${num(a.score)} · R:R ${num(a.rr)} · entry ~${px(a.entry)} · stop ${px(a.stop)} · expires ${time(a.expires)}</p>
+      <div class="row gap"><button class="primary small-btn" data-approve="${esc(a.id)}">Approve</button><button class="small-btn" data-reject="${esc(a.id)}">Reject</button></div>
+    </div>`).join("");
+
   $("open").textContent = renderPositions(e.open_trades || [], s.positions || []);
 }
 
-// The bot's trades (with stop and targets) and any other position on the account (opened by
-// hand or another app) are listed separately. The bot never closes the other ones; it blocks
-// their symbol (Control tab -> Unblock) so it never trades on top of them.
+// ---------------------------------------------------------------- strategies arena
+function renderArena(d) {
+  lastArena = d;
+  setToggleBtn($("multilivebtn"), Boolean(d.multi_strategy_live));
+  if (d.recommended_best) {
+    $("bestbadge").textContent = `Best: ${sLabel(d.recommended_best)}`;
+    $("bestbadge").hidden = false;
+  } else {
+    $("bestbadge").hidden = true;
+  }
+  const rows = d.strategies || [];
+  if (!rows.length) {
+    $("arenalist").innerHTML = `<p class="muted">No strategies registered.</p>`;
+    return;
+  }
+  $("arenalist").innerHTML = rows.map((s) => {
+    const pills = [
+      s.is_primary ? `<span class="tag live-pill">LEAD</span>` : "",
+      s.live_eligible ? `<span class="tag accept">LIVE</span>` : (s.enabled ? `<span class="tag">SHADOW</span>` : `<span class="tag reject">PAUSED</span>`),
+    ].join(" ");
+    return `
+      <div class="strat-card ${s.enabled ? "" : "disabled"}">
+        <div class="row between">
+          <div>
+            <div class="row" style="gap:6px"><b>${esc(s.label)}</b>${pills}</div>
+            <div class="sub">signals ${s.signals_accepted} accepted / ${s.signals_rejected} rejected · fees $${num(s.fees_paid)}</div>
+          </div>
+          <div class="row" style="gap:6px">
+            <button class="toggle-btn ${s.enabled ? "on" : "off"}" data-toggle-strat="${esc(s.strategy)}" data-next="${s.enabled ? "0" : "1"}">${s.enabled ? "ON" : "OFF"}</button>
+          </div>
+        </div>
+        <div class="strat-grid">
+          <div><small>Total P&amp;L</small><b>${signed(s.total_pnl)}</b></div>
+          <div><small>Trades</small><b>${s.trades}${s.open_trades ? ` (+${s.open_trades})` : ""}</b></div>
+          <div><small>Win %</small><b>${num(s.win_rate_pct, 0)}%</b></div>
+          <div><small>Exp (R)</small><b>${signed(s.expectancy_r, "R")}</b></div>
+          <div><small>PF</small><b>${s.profit_factor === null ? "–" : num(s.profit_factor)}</b></div>
+          <div><small>Max DD</small><b>${num(s.max_drawdown_pct, 1)}%</b></div>
+          <div><small>Return</small><b>${signed(s.return_pct, "%")}</b></div>
+          <div><small>Actions</small><button class="small-btn" style="padding:2px 8px;min-height:24px;font-size:11px" data-reset-strat="${esc(s.strategy)}">Reset</button></div>
+        </div>
+      </div>`;
+  }).join("");
+}
+
+// ---------------------------------------------------------------- positions & history
 function renderPositions(trades, positions) {
   const bySym = Object.fromEntries((positions || []).map((p) => [p.symbol, p]));
-  const upnl = (p) => (p && p.upnl !== null && p.upnl !== undefined ? ` · unrealised ${signed(p.upnl)}` : "");
+  const upnl = (p) => (p && p.upnl !== null && p.upnl !== undefined ? ` · uPnL ${signed(p.upnl)}` : "");
   $("positions").innerHTML = trades.length ? trades.map((t) => `
-    <div class="item"><div class="top"><span class="sym">${esc(t.symbol)}</span><span class="tag">${esc(t.state)}</span></div>
-    <div class="sub num">qty ${esc(t.qty)} @ ${px(t.avg_entry)} · stop ${px(t.stop)}</div>
-    <div class="sub">targets ${t.targets.map((x) => `${px(x.price)}${x.filled ? " ✓" : ""}`).join(", ")}</div>
-    <div class="sub">realised ${signed(t.realized_pnl)} · fees ${num(t.fees)}${upnl(bySym[t.symbol])}</div>
-    <div class="row gap" style="margin-top:8px"><button data-flatten="${esc(t.trade_id)}">Close at market</button></div></div>`).join("")
-    : `<p class="muted">The bot has no open positions.</p>`;
+    <div class="item">
+      <div class="top">
+        <div class="row" style="gap:6px"><span class="sym">${esc(t.symbol)}</span><span class="tag live-pill">${esc(sLabel(t.strategy))}</span></div>
+        <span class="tag">${esc(t.state)}</span>
+      </div>
+      <div class="sub num">qty ${esc(t.qty)} @ ${px(t.avg_entry)} · stop ${px(t.stop)}</div>
+      <div class="sub">targets ${t.targets.map((x) => `${px(x.price)}${x.filled ? " ✓" : ""}`).join(", ")}</div>
+      <div class="sub">realised ${signed(t.realized_pnl)} · fees ${num(t.fees)}${upnl(bySym[t.symbol])}</div>
+      <div class="row gap" style="margin-top:8px"><button class="small-btn" data-flatten="${esc(t.trade_id)}">Close at market</button></div>
+    </div>`).join("")
+    : `<p class="muted">No open bot positions.</p>`;
+
   const other = (positions || []).filter((p) => !p.managed);
   $("otherpositions").innerHTML = other.length ? other.map((p) => `
-    <div class="item"><div class="top"><span class="sym">${esc(p.symbol)}</span><span class="tag">${esc(p.side)}</span></div>
-    <div class="sub num">qty ${esc(p.qty)} @ ${px(p.entry)}${p.mark ? ` · mark ${px(p.mark)}` : ""}${upnl(p)}</div>
-    <div class="sub muted">Not managed by the bot. Its symbol is blocked for the bot until you unblock it.</div></div>`).join("")
+    <div class="item">
+      <div class="top"><span class="sym">${esc(p.symbol)}</span><span class="tag">${esc(p.side)}</span></div>
+      <div class="sub num">qty ${esc(p.qty)} @ ${px(p.entry)}${p.mark ? ` · mark ${px(p.mark)}` : ""}${upnl(p)}</div>
+      <div class="sub muted">Outside bot. Symbol blocked until unblocked in Control.</div>
+    </div>`).join("")
     : `<p class="muted">None.</p>`;
   return trades.length + other.length;
 }
 
+const STATE_TAGS = { open: "open", pending_entry: "pending", failed: "failed" };
+
+function renderHistoryFilters() {
+  const strats = Array.from(new Set(allHistoryRows.map((r) => r.strategy || "standard")));
+  if (strats.length <= 1) {
+    $("historyfilters").innerHTML = "";
+    return;
+  }
+  const items = ["all", ...strats];
+  $("historyfilters").innerHTML = items.map((st) =>
+    `<button class="chip ${historyFilter === st ? "active" : ""}" data-hist-filter="${esc(st)}">${st === "all" ? "All" : esc(sLabel(st))}</button>`
+  ).join("");
+}
+
+function renderHistory(rows) {
+  allHistoryRows = rows || [];
+  renderHistoryFilters();
+  const filtered = historyFilter === "all" ? allHistoryRows : allHistoryRows.filter((t) => (t.strategy || "standard") === historyFilter);
+  $("history").innerHTML = filtered.length ? filtered.map((t) => {
+    const right = t.state === "closed" ? signed(t.net_pnl) : `<span class="tag">${esc(STATE_TAGS[t.state] || t.state)}</span>`;
+    const how = t.state === "closed" ? esc(t.exit_reason) : t.state === "open" ? `stop ${px(t.stop)}` : esc(t.exit_reason || "");
+    return `<div class="item">
+      <div class="top">
+        <div class="row" style="gap:6px"><span class="sym">${esc(t.symbol)}</span><span class="tag live-pill">${esc(sLabel(t.strategy))}</span></div>
+        ${right}
+      </div>
+      <div class="sub num">${time(t.created)} · qty ${esc(t.qty)} @ ${px(t.entry)}${how ? " · " + how : ""}</div>
+    </div>`;
+  }).join("") : `<p class="muted">No bot trades in the last 7 days.</p>`;
+}
+
+function renderOtherHistory(d) {
+  if (!d.supported) { $("otherhistory").innerHTML = `<p class="muted">Bybit only.</p>`; return; }
+  $("otherhistory").innerHTML = d.rows.length ? d.rows.map((r) => `
+    <div class="item">
+      <div class="top"><span class="sym">${esc(r.symbol)}</span>${signed(r.pnl)}</div>
+      <div class="sub num">${time(r.closed)} · ${esc(r.side)} ${esc(r.qty)} · ${px(r.entry)} → ${px(r.exit)}</div>
+    </div>`).join("") : `<p class="muted">None in the last 7 days.</p>`;
+}
+
+function renderPnl(rows) {
+  const closed = (rows || []).filter((t) => t.state === "closed").reverse();
+  const pnl = closed.map((t) => Number(t.net_pnl));
+  const total = pnl.reduce((a, b) => a + b, 0);
+  const wins = pnl.filter((x) => x > 0), losses = pnl.filter((x) => x < 0);
+  const grossWin = wins.reduce((a, b) => a + b, 0), grossLoss = Math.abs(losses.reduce((a, b) => a + b, 0));
+  const pf = grossLoss > 0 ? grossWin / grossLoss : null;
+  $("pnlstats").innerHTML = `<div><small>Net</small><b>${signed(total)}</b></div><div><small>Trades</small><b>${closed.length}</b></div>
+    <div><small>Win rate</small><b>${closed.length ? num((100 * wins.length) / closed.length, 0) + "%" : "–"}</b></div>
+    <div><small>PF</small><b>${pf === null ? "–" : num(pf)}</b></div>`;
+  drawCurve(pnl);
+  const open = (rows || []).filter((t) => t.state === "open" || t.state === "pending_entry").length;
+  $("curvenote").textContent = (closed.length ? "Cumulative net P&L per closed bot trade." : "Equity curve appears after the first closed trade.")
+    + (open ? ` (${open} open)` : "");
+}
+
+function renderOtherPnl(d) {
+  if (!d.supported) { $("otherpnl").innerHTML = ""; $("othernote").textContent = "Bybit only."; return; }
+  const pnl = (d.rows || []).map((r) => Number(r.pnl));
+  const total = pnl.reduce((a, b) => a + b, 0), wins = pnl.filter((x) => x > 0).length;
+  $("otherpnl").innerHTML = `<div><small>Net</small><b>${signed(total)}</b></div><div><small>Trades</small><b>${pnl.length}</b></div>
+    <div><small>Win rate</small><b>${pnl.length ? num((100 * wins) / pnl.length, 0) + "%" : "–"}</b></div><div><small>Updated</small><b>${d.as_of ? time(d.as_of) : "–"}</b></div>`;
+  $("othernote").textContent = "Positions closed outside the bot on this exchange account.";
+}
+
+function drawCurve(pnl) {
+  const c = $("curve");
+  if (!c) return;
+  const dpr = window.devicePixelRatio || 1, w = Math.max(c.clientWidth || 300, 200), h = 160;
+  c.width = w * dpr; c.height = h * dpr;
+  const g = c.getContext("2d"); g.scale(dpr, dpr); g.clearRect(0, 0, w, h);
+  if (!pnl.length) return;
+  const pts = [0]; pnl.forEach((x) => pts.push(pts[pts.length - 1] + x));
+  const lo = Math.min(...pts), hi = Math.max(...pts), pad = 12, span = hi - lo || 1;
+  const X = (i) => pad + (i * (w - 2 * pad)) / Math.max(pts.length - 1, 1);
+  const Y = (v) => h - pad - ((v - lo) * (h - 2 * pad)) / span;
+  const css = getComputedStyle(document.documentElement);
+  g.strokeStyle = css.getPropertyValue("--line"); g.beginPath(); g.moveTo(pad, Y(0)); g.lineTo(w - pad, Y(0)); g.stroke();
+  g.strokeStyle = css.getPropertyValue(pts[pts.length - 1] >= 0 ? "--good" : "--bad"); g.lineWidth = 2; g.beginPath();
+  pts.forEach((v, i) => (i ? g.lineTo(X(i), Y(v)) : g.moveTo(X(i), Y(v)))); g.stroke();
+}
+
 // ---------------------------------------------------------------- scanner
 function renderScanner(rows) {
-  $("scanner").innerHTML = rows.map((r) => {
+  $("scanner").innerHTML = (rows || []).map((r) => {
     const tag = r.decision ? `<span class="tag ${r.decision}">${r.decision.toUpperCase()}</span>` : (r.low_type ? `<span class="tag">${esc(r.low_type)} low</span>` : "");
     const detail = r.low_type
       ? `${esc(r.low_type)} low · ${num(r.distance_atr)} ATR · sweep ${esc(r.sweep)} · RVOL ${num(r.rvol)}${r.score !== null ? ` · score ${num(r.score)} · R:R ${num(r.rr)}` : ""}`
       : esc(r.note);
-    const why = r.rejections.length ? `<div class="sub">✕ ${esc(r.rejections[0])}${r.rejections.length > 1 ? ` (+${r.rejections.length - 1})` : ""}</div>` : "";
-    return `<div class="item" data-symbol="${esc(r.symbol)}"><div class="top"><span class="sym">${esc(r.symbol)}</span><span class="num">${px(r.price)}</span></div>
-      <div class="top"><div class="sub">${detail}</div>${tag}</div>${why}
-      <div class="sub">scanned ${time(r.last_scan)} · live data ${esc(r.live_minutes)} min</div></div>`;
-  }).join("") || `<p class="muted">Waiting for data…</p>`;
+    const sigs = r.strategy_signals || {};
+    const stratTags = Object.entries(sigs).map(([name, info]) =>
+      `<span class="tag ${info.accepted ? "accept" : "reject"}">${esc(sLabel(name))}: ${info.accepted ? "GO" : num(info.score, 2)}</span>`
+    ).join(" ");
+    const why = r.rejections && r.rejections.length ? `<div class="sub">✕ ${esc(r.rejections[0])}</div>` : "";
+    return `<div class="item" data-symbol="${esc(r.symbol)}">
+      <div class="top"><span class="sym">${esc(r.symbol)}</span><span class="num">${px(r.price)}</span></div>
+      <div class="top" style="margin-top:2px"><div class="sub">${detail}</div>${tag}</div>
+      ${stratTags ? `<div class="row gap" style="margin-top:6px">${stratTags}</div>` : ""}
+      ${why}
+      <div class="sub">scanned ${time(r.last_scan)} · live ${esc(r.live_minutes)}m</div>
+    </div>`;
+  }).join("") || `<p class="muted">Waiting for market data…</p>`;
 }
 
 async function showDetail(sym) {
@@ -113,17 +295,14 @@ async function showDetail(sym) {
   let html = `<h3>${esc(d.symbol)} <span class="muted num">${px(d.price)}</span></h3><p class="small muted">${esc(d.note)}</p>`;
   if (d.signal) {
     const s = d.signal;
-    html += `<h4>Decision: ${esc(s.decision.toUpperCase())} · score ${num(s.score)} · R:R ${num(s.rr)}</h4>
+    html += `<h4>Lead Decision: ${esc(s.decision.toUpperCase())} · score ${num(s.score)} · R:R ${num(s.rr)}</h4>
       <p class="small num">entry ${esc(s.entry)} · stop ${esc(s.stop)} (${esc(s.stop_basis)})<br>targets ${s.targets.map((t) => `${esc(t.price)} ${esc(t.label)}`).join(" · ")}</p>
       ${s.rejections.length ? li(s.rejections.map((x) => "✕ " + x)) : ""}${li(s.reasons)}`;
   }
   if (d.auction) {
     const a = d.auction;
-    html += `<h4>Auction</h4><p class="small">${esc(a.day_type)} day · ${esc(a.opening)} · today VAL ${esc(a.today.val)} / POC ${esc(a.today.poc)} / VAH ${esc(a.today.vah)}</p>
-      <table>${a.windows.map((w) => `<tr><td>${w.sessions}D</td><td>${esc(w.state)}</td><td class="num">VAL ${esc(w.val)}</td><td class="num">POC ${esc(w.poc)}</td><td class="num">VAH ${esc(w.vah)}</td><td>${esc(w.behavior)}</td></tr>`).join("")}</table>${li(a.reasons)}`;
-  }
-  if (d.levels) {
-    html += `<h4>Volume levels</h4>` + d.levels.map((l) => `<p class="small"><b>${l.sessions}D</b> above: ${l.above.map((x) => `${esc(x.label)} ${esc(x.price)} (${num(x.atr)})`).join(", ") || "–"}<br>below: ${l.below.map((x) => `${esc(x.label)} ${esc(x.price)} (${num(x.atr)})`).join(", ") || "–"}</p>`).join("");
+    html += `<h4>Auction</h4><p class="small">${esc(a.day_type)} day · ${esc(a.opening)} · VAL ${esc(a.today.val)} / POC ${esc(a.today.poc)} / VAH ${esc(a.today.vah)}</p>
+      <table>${a.windows.map((w) => `<tr><td>${w.sessions}D</td><td>${esc(w.state)}</td><td class="num">${esc(w.val)}</td><td class="num">${esc(w.poc)}</td><td class="num">${esc(w.vah)}</td></tr>`).join("")}</table>`;
   }
   if (d.order_flow) html += `<h4>Order flow</h4>${li(d.order_flow)}`;
   if (d.absorption) html += `<h4>Absorption</h4>${li(d.absorption)}`;
@@ -133,80 +312,92 @@ async function showDetail(sym) {
   $("detail").showModal();
 }
 
-// ---------------------------------------------------------------- trades + pnl
-const STATE_TAGS = { open: "open", pending_entry: "waiting for fill", failed: "failed" };
-
-// Every trade the bot made in the period, newest first. Open and pending ones are listed
-// too (tagged), so a trade shows up here as soon as it is placed, not only once it closes.
-function renderHistory(rows) {
-  $("history").innerHTML = rows.length ? rows.map((t) => {
-    const right = t.state === "closed" ? signed(t.net_pnl) : `<span class="tag">${esc(STATE_TAGS[t.state] || t.state)}</span>`;
-    const how = t.state === "closed" ? esc(t.exit_reason) : t.state === "open" ? `stop ${px(t.stop)}` : esc(t.exit_reason || "");
-    return `<div class="item"><div class="top"><span class="sym">${esc(t.symbol)}</span>${right}</div>
-    <div class="sub num">${time(t.created)} · qty ${esc(t.qty)} @ ${px(t.entry)}${how ? " · " + how : ""}</div></div>`;
-  }).join("") : `<p class="muted">The bot made no trades in the last 7 days.</p>`;
+// ---------------------------------------------------------------- backtest & candle cache
+async function loadCacheStatus() {
+  try {
+    const d = await api("cache/status");
+    const items = (d.series || []).map((x) => `${x.symbol}: ${x.candles.toLocaleString()} candles (~${x.days}d)`).join(" · ");
+    $("cacheStatus").textContent = items || "Cache is empty. Tap Download Candles to pre-fetch.";
+  } catch (e) {
+    $("cacheStatus").textContent = `Cache error: ${e.message}`;
+  }
 }
 
-// Positions closed outside the bot, from the exchange's own records.
-function renderOtherHistory(d) {
-  if (!d.supported) { $("otherhistory").innerHTML = `<p class="muted">Not available on this exchange (Bybit only).</p>`; return; }
-  $("otherhistory").innerHTML = d.rows.length ? d.rows.map((r) => `
-    <div class="item"><div class="top"><span class="sym">${esc(r.symbol)}</span>${signed(r.pnl)}</div>
-    <div class="sub num">${time(r.closed)} · ${esc(r.side)} ${esc(r.qty)} · ${px(r.entry)} → ${px(r.exit)}</div></div>`).join("")
-    : `<p class="muted">None in the last 7 days.</p>`;
-}
+$("cacheRefreshBtn").addEventListener("click", loadCacheStatus);
+$("dlBtn").addEventListener("click", async () => {
+  $("cacheStatus").textContent = "Downloading 1m candles into SQLite…";
+  try {
+    const syms = $("dlSymbols").value.split(",").map((s) => s.trim()).filter(Boolean);
+    const days = parseInt($("dlDays").value || "30", 10);
+    await api("cache/download", "POST", { symbols: syms, days });
+    toast("Candles cached");
+    await loadCacheStatus();
+  } catch (e) {
+    $("cacheStatus").textContent = `Download failed: ${e.message}`;
+  }
+});
 
-function renderOtherPnl(d) {
-  if (!d.supported) { $("otherpnl").innerHTML = ""; $("othernote").textContent = "Not available on this exchange (Bybit only)."; return; }
-  const pnl = d.rows.map((r) => Number(r.pnl));
-  const total = pnl.reduce((a, b) => a + b, 0), wins = pnl.filter((x) => x > 0).length;
-  $("otherpnl").innerHTML = `<div><small>Net</small><b>${signed(total)}</b></div><div><small>Trades</small><b>${pnl.length}</b></div>
-    <div><small>Win rate</small><b>${pnl.length ? num((100 * wins) / pnl.length, 0) + "%" : "–"}</b></div>`;
-  $("othernote").textContent = "Positions you (or another app) closed on this account, after fees, as reported by the exchange. Not included in the bot's performance above."
-    + (d.as_of ? ` Updated ${time(d.as_of)}.` : "");
-}
+$("btRunBtn").addEventListener("click", async () => {
+  $("btAudit").textContent = "Running causal walk-forward + 2× stress + causality mutation audit…";
+  try {
+    const syms = $("btSymbols").value.split(",").map((s) => s.trim()).filter(Boolean);
+    const days = parseInt($("btDays").value || "21", 10);
+    const demo = $("btDemo").checked;
+    const d = await api("backtest/run", "POST", { symbols: syms, days, demo });
+    const ok = d.causality_audit && d.causality_audit.passed;
+    $("btAudit").innerHTML = `Causality Audit: <span class="${ok ? "pos" : "neg"}">${ok ? "PASS" : "FAIL"}</span> (${d.causality_audit.checked_signals} signals) · Corrupt dropped: ${d.dropped_corrupt_candles}`;
+    $("btBody").innerHTML = (d.strategies || []).map((r) => `
+      <tr>
+        <td><b>${esc(r.label)}</b></td>
+        <td>${r.oos_trades}</td>
+        <td>${num(r.oos_win_rate_pct, 0)}%</td>
+        <td>${signed(r.oos_expectancy_r, "R")}</td>
+        <td>${r.oos_profit_factor === null ? "–" : num(r.oos_profit_factor)}</td>
+        <td>${r.stress_2x_pf === null ? "–" : num(r.stress_2x_pf)}</td>
+        <td>${signed(r.oos_net_pnl)}</td>
+        <td>${num(r.mc_dd_95_pct, 1)}%</td>
+        <td class="${r.survived_2x_stress ? "pos" : "neg"}">${r.survived_2x_stress ? "PASS" : "FAIL"}</td>
+      </tr>`).join("") || `<tr><td colspan="9" class="muted">No OOS trades generated.</td></tr>`;
+  } catch (e) {
+    $("btAudit").textContent = `Backtest failed: ${e.message}`;
+  }
+});
 
-function renderPnl(rows) {
-  const closed = rows.filter((t) => t.state === "closed").reverse();
-  const pnl = closed.map((t) => Number(t.net_pnl));
-  const total = pnl.reduce((a, b) => a + b, 0);
-  const wins = pnl.filter((x) => x > 0), losses = pnl.filter((x) => x < 0);
-  const grossWin = wins.reduce((a, b) => a + b, 0);
-  const grossLoss = Math.abs(losses.reduce((a, b) => a + b, 0));
-  const pf = grossLoss > 0 ? grossWin / grossLoss : null;
-  $("pnlstats").innerHTML = `<div><small>Net</small><b>${signed(total)}</b></div><div><small>Trades</small><b>${closed.length}</b></div>
-    <div><small>Win rate</small><b>${closed.length ? num((100 * wins.length) / closed.length, 0) + "%" : "–"}</b></div><div><small>Profit factor</small><b>${pf === null ? "–" : num(pf)}</b></div>`;
-  drawCurve(pnl);
-  const open = rows.filter((t) => t.state === "open" || t.state === "pending_entry").length;
-  const openNote = open ? ` ${open} trade${open > 1 ? "s are" : " is"} still open: P&L counts only after a trade closes.` : "";
-  $("curvenote").textContent = (closed.length ? "Cumulative net P&L per closed trade (after fees)." : "The equity curve appears after the first closed trade.") + openNote;
-}
-
-function drawCurve(pnl) {
-  const c = $("curve"), dpr = window.devicePixelRatio || 1, w = c.clientWidth, h = 180;
-  c.width = w * dpr; c.height = h * dpr;
-  const g = c.getContext("2d"); g.scale(dpr, dpr); g.clearRect(0, 0, w, h);
-  if (!pnl.length) return;
-  const pts = [0]; pnl.forEach((x) => pts.push(pts[pts.length - 1] + x));
-  const lo = Math.min(...pts), hi = Math.max(...pts), pad = 14, span = hi - lo || 1;
-  const X = (i) => pad + (i * (w - 2 * pad)) / Math.max(pts.length - 1, 1), Y = (v) => h - pad - ((v - lo) * (h - 2 * pad)) / span;
-  const css = getComputedStyle(document.documentElement);
-  g.strokeStyle = css.getPropertyValue("--line"); g.beginPath(); g.moveTo(pad, Y(0)); g.lineTo(w - pad, Y(0)); g.stroke();
-  g.strokeStyle = css.getPropertyValue(pts[pts.length - 1] >= 0 ? "--good" : "--bad"); g.lineWidth = 2; g.beginPath();
-  pts.forEach((v, i) => (i ? g.lineTo(X(i), Y(v)) : g.moveTo(X(i), Y(v)))); g.stroke();
+// ---------------------------------------------------------------- universe & events
+function renderUniverse(u) {
+  if (!u || !u.enabled) { $("universe").innerHTML = `<p class="muted">Universe screening is off (Bybit only).</p>`; return; }
+  const head = `<p class="muted">${esc(u.screened)} screened · deep: ${u.deep.map(esc).join(", ") || "–"}</p>`;
+  $("universe").innerHTML = head + (u.rows || []).slice(0, 20).map((r) => `<div class="item">
+    <div class="top"><span class="sym">${esc(r.symbol)}</span><span class="num">${num(r.distance_atr)} ATR</span></div>
+    <div class="sub">${esc(r.window)}D low ${px(r.low)} · last ${px(r.price)} · 24h $${num(r.turnover_m, 0)}M${r.deep ? " · <b>deep</b>" : ""}</div>
+  </div>`).join("");
 }
 
 function renderEvents(rows) {
-  $("events").innerHTML = rows.slice(0, 60).map((e) => `<div class="item"><div class="top"><b>${esc(e.kind)}</b><span class="muted">${time(e.ts)}</span></div>
-    <div class="sub">${esc(Object.entries(e.data).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join("; ") : v}`).join(" · "))}</div></div>`).join("") || `<p class="muted">No events.</p>`;
+  $("events").innerHTML = (rows || []).slice(0, 50).map((e) => `<div class="item">
+    <div class="top"><b>${esc(e.kind)}</b><span class="muted">${time(e.ts)}</span></div>
+    <div class="sub">${esc(Object.entries(e.data || {}).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join("; ") : v}`).join(" · "))}</div>
+  </div>`).join("") || `<p class="muted">No events.</p>`;
 }
 
-// ---------------------------------------------------------------- actions
+// ---------------------------------------------------------------- interactions
 document.body.addEventListener("click", async (ev) => {
-  const el = ev.target.closest("[data-symbol],[data-approve],[data-reject],[data-flatten],[data-unblock]");
+  const el = ev.target.closest("[data-symbol],[data-approve],[data-reject],[data-flatten],[data-unblock],[data-toggle-strat],[data-reset-strat],[data-hist-filter]");
   if (!el) return;
   try {
+    if (el.dataset.histFilter) { historyFilter = el.dataset.histFilter; renderHistory(allHistoryRows); return; }
     if (el.dataset.symbol) return showDetail(el.dataset.symbol);
+    if (el.dataset.toggleStrat) {
+      const next = el.dataset.next === "1";
+      await api("arena/toggle", "POST", { strategy: el.dataset.toggleStrat, enabled: next });
+      toast(`${sLabel(el.dataset.toggleStrat)} ${next ? "enabled" : "paused"}`);
+      refreshFast(); return;
+    }
+    if (el.dataset.resetStrat) {
+      if (!confirm(`Reset shadow stats for ${sLabel(el.dataset.resetStrat)}?`)) return;
+      await api("arena/reset", "POST", { strategy: el.dataset.resetStrat });
+      toast("Strategy reset"); refreshFast(); return;
+    }
     if (el.dataset.approve) toast((await api(`approve/${el.dataset.approve}`, "POST")).message);
     if (el.dataset.reject) { await api(`reject/${el.dataset.reject}`, "POST"); toast("Rejected"); }
     if (el.dataset.flatten && confirm("Close this position at market?")) { await api(`flatten/${el.dataset.flatten}`, "POST"); toast("Closing…"); }
@@ -214,45 +405,56 @@ document.body.addEventListener("click", async (ev) => {
     refreshFast();
   } catch (e) { toast(e.message); }
 });
+
+$("multilivebtn").addEventListener("click", async () => {
+  const next = !(lastArena && lastArena.multi_strategy_live);
+  try { await api("arena/mode", "POST", { multi_strategy_live: next }); toast(`Multi-Strategy Live ${next ? "ON" : "OFF"}`); refreshFast(); } catch (e) { toast(e.message); }
+});
+$("faststartbtn").addEventListener("click", async () => {
+  const next = !(lastStatus && lastStatus.fast_start_from_cache);
+  try { await api("arena/mode", "POST", { fast_start_from_cache: next }); toast(`Fast Start ${next ? "ON" : "OFF"}`); refreshFast(); } catch (e) { toast(e.message); }
+});
+$("enableall").addEventListener("click", async () => {
+  try { await api("arena/all", "POST", { enabled: true }); toast("All strategies enabled"); refreshFast(); } catch (e) { toast(e.message); }
+});
+$("leadonly").addEventListener("click", async () => {
+  try { await api("arena/all", "POST", { enabled: false, keep_primary: true }); toast("Lead strategy only"); refreshFast(); } catch (e) { toast(e.message); }
+});
+$("refresharena").addEventListener("click", () => refreshFast());
+
 $("kill").addEventListener("click", async () => {
-  if (!confirm("Engage the kill switch? No new trades; open positions are closed if configured.")) return;
+  if (!confirm("Engage the kill switch? Stops new trades across ALL strategies.")) return;
   try { await api("kill", "POST", { reason: "manual (app)" }); toast("Kill switch engaged"); refreshFast(); } catch (e) { toast(e.message); }
 });
 $("release").addEventListener("click", async () => {
-  if (!confirm("Release the kill switch and allow new trades?")) return;
+  if (!confirm("Release the kill switch?")) return;
   try { await api("kill/release", "POST"); toast("Kill switch released"); refreshFast(); } catch (e) { toast(e.message); }
 });
 
-// ---------------------------------------------------------------- app bridge (Android)
+// ---------------------------------------------------------------- Android bridge
 const APP = window.OrderflowApp;
 if (APP) {
   $("appactions").hidden = false;
   document.querySelectorAll("[data-app]").forEach((b) => b.addEventListener("click", () => {
     const act = b.dataset.app;
-    if (act === "stopBot" && !confirm("Stop the bot? Open positions keep their exchange-side stop and targets, but nothing manages them until you start it again.")) return;
+    if (act === "stopBot" && !confirm("Stop the bot?")) return;
     if (act === "restartBot" && !confirm("Restart the bot?")) return;
     APP[act]();
   }));
 }
 
-function renderUniverse(u) {
-  if (!u || !u.enabled) { $("universe").innerHTML = `<p class="muted">Universe screening is off (Bybit only).</p>`; return; }
-  const head = `<p class="muted">${esc(u.screened)} contracts screened ${u.ts ? "at " + time(u.ts) : ""} · deep analysis: ${u.deep.map(esc).join(", ") || "–"}</p>`;
-  $("universe").innerHTML = head + (u.rows || []).slice(0, 25).map((r) => `<div class="item"><div class="top"><span class="sym">${esc(r.symbol)}</span>
-    <span class="num">${num(r.distance_atr)} ATR</span></div><div class="sub">${esc(r.window)}D low ${px(r.low)} · last ${px(r.price)}${r.swept ? " · swept today" : ""} · 24h $${num(r.turnover_m, 0)}M${r.deep ? " · <b>deep</b>" : ""}</div></div>`).join("");
-}
-
 // ---------------------------------------------------------------- polling
 async function refreshFast() {
   try {
-    const [s, sc] = await Promise.all([api("status"), api("scanner")]);
-    renderStatus(s); renderScanner(sc);
+    const [s, sc, ar] = await Promise.all([api("status"), api("scanner"), api("arena")]);
+    renderStatus(s);
+    renderScanner(sc);
+    renderArena(ar);
   } catch (e) {
-    $("phase").textContent = TOKEN ? `offline: ${e.message}` : "missing access token in URL";
+    $("phase").textContent = TOKEN ? `offline: ${e.message}` : "missing token";
   }
 }
-// Each section loads on its own: one failing request must not blank the others, and its
-// error is shown in place instead of being swallowed.
+
 async function refreshSlow() {
   const jobs = [
     ["trades?days=7", renderHistory, "history"],
@@ -264,9 +466,12 @@ async function refreshSlow() {
   ];
   await Promise.all(jobs.map(async ([path, render, box]) => {
     try { render(await api(path)); }
-    catch (e) { $(box).innerHTML = `<p class="muted">Could not load: ${esc(e.message)}</p>`; }
+    catch (e) { const el = $(box); if (el) el.innerHTML = `<p class="muted">Could not load: ${esc(e.message)}</p>`; }
   }));
 }
-refreshFast(); refreshSlow();
-setInterval(refreshFast, 3000);
+
+refreshFast();
+refreshSlow();
+loadCacheStatus();
+setInterval(refreshFast, 3500);
 setInterval(refreshSlow, 15000);

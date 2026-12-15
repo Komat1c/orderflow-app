@@ -1,4 +1,4 @@
-"""Framework-agnostic handlers for Candle Cache, Multi-Strategy Arena, and No-Cheat Backtest."""
+"""Handlers for Multi-Strategy Arena, Candle Cache, and No-Cheat Backtesting."""
 
 from __future__ import annotations
 
@@ -12,9 +12,18 @@ from orderflow.tools.download_candles import download_symbols
 
 
 def get_arena_payload(rt: Any) -> dict[str, Any]:
-    if getattr(rt, "arena", None) is None:
-        return {"enabled": False, "strategies": [], "recommended_best": None}
-    data = rt.arena.leaderboard()
+    arena = getattr(rt, "arena", None)
+    if arena is None:
+        return {
+            "enabled": False,
+            "multi_strategy_live": bool(getattr(rt.s.runtime, "multi_strategy_live", True)),
+            "fast_start_from_cache": bool(getattr(rt, "fast_start_override", getattr(rt.s.runtime, "fast_start_from_cache", False))),
+            "active_count": 0,
+            "total_count": 0,
+            "strategies": [],
+            "recommended_best": None,
+        }
+    data = arena.leaderboard()
     data["enabled"] = True
     return data
 
@@ -24,7 +33,40 @@ def toggle_arena_strategy(rt: Any, strategy: str, enabled: bool) -> dict[str, An
     if arena is None:
         return {"ok": False, "error": "arena not enabled"}
     ok = arena.set_enabled(strategy, bool(enabled))
-    return {"ok": ok, "strategy": strategy, "enabled": bool(enabled)}
+    return {"ok": ok, "strategy": strategy, "enabled": bool(enabled), "active": arena.active_names()}
+
+
+def set_all_arena_strategies(rt: Any, enabled: bool, keep_primary: bool = False) -> dict[str, Any]:
+    arena = getattr(rt, "arena", None)
+    if arena is None:
+        return {"ok": False, "error": "arena not enabled"}
+    active = arena.set_all_enabled(bool(enabled), keep_primary=bool(keep_primary))
+    return {"ok": True, "active": active}
+
+
+def set_arena_mode(
+    rt: Any,
+    multi_strategy_live: bool | None = None,
+    fast_start_from_cache: bool | None = None,
+) -> dict[str, Any]:
+    arena = getattr(rt, "arena", None)
+    if multi_strategy_live is not None:
+        rt.multi_strategy_live_override = bool(multi_strategy_live)
+        if arena is not None:
+            arena.multi_strategy_live = bool(multi_strategy_live)
+    if fast_start_from_cache is not None:
+        rt.fast_start_override = bool(fast_start_from_cache)
+        if arena is not None:
+            arena.fast_start_from_cache = bool(fast_start_from_cache)
+    return {
+        "ok": True,
+        "multi_strategy_live": getattr(
+            rt, "multi_strategy_live_override", getattr(rt.s.runtime, "multi_strategy_live", True)
+        ),
+        "fast_start_from_cache": getattr(
+            rt, "fast_start_override", getattr(rt.s.runtime, "fast_start_from_cache", False)
+        ),
+    }
 
 
 async def reset_arena_strategy(rt: Any, strategy: str) -> dict[str, Any]:
@@ -83,10 +125,3 @@ async def run_backtest_payload(
         strategies,
         bool(demo),
     )
-
-
-def load_arena_html() -> str:
-    html_path = Path(__file__).parent / "static" / "arena.html"
-    if html_path.is_file():
-        return html_path.read_text(encoding="utf-8")
-    return "<html><body><h1>Arena UI missing</h1></body></html>"

@@ -1,74 +1,157 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<script>try{const t=new URLSearchParams(location.hash.slice(1)).get("token");if(t)sessionStorage.setItem("orderflow_token",t);}catch(e){}</script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>Orderflow</title>
+<title>Orderflow Multi-Strategy</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header id="top">
   <div class="row">
     <span id="mode" class="badge">…</span>
-    <span id="phase" class="muted">connecting</span>
+    <span id="stratpill" class="badge accent">0 active</span>
+    <span id="phase" class="muted small truncate">connecting</span>
     <span class="grow"></span>
-    <span id="ks" class="badge off" hidden>KILL SWITCH ON</span>
+    <span id="ks" class="badge off" hidden>KILL ON</span>
   </div>
   <div class="row stats">
     <div><small>Equity</small><b id="equity">–</b></div>
     <div><small>Today</small><b id="today">–</b></div>
     <div><small>Open</small><b id="open">–</b></div>
-    <div><small>Trades today</small><b id="count">–</b></div>
+    <div><small>Trades</small><b id="count">–</b></div>
   </div>
 </header>
 
 <section id="approvals" hidden></section>
 
 <main>
-  <section id="tab-scanner" class="tab active">
-    <h2>Scanner</h2>
+  <!-- 1. STRATEGIES (Multi-strategy live control & per-strategy stats) -->
+  <section id="tab-strategies" class="tab active">
+    <div class="section-head">
+      <h2>Active Strategies</h2>
+      <span id="bestbadge" class="tag accept" hidden></span>
+    </div>
+    <div class="card toolbar">
+      <div class="row between">
+        <div>
+          <b>Multi-Strategy Live</b>
+          <div class="sub">All ON strategies trade live (symbol-locked)</div>
+        </div>
+        <button id="multilivebtn" class="toggle-btn">ON</button>
+      </div>
+      <div class="row gap" style="margin-top:10px">
+        <button id="enableall" class="small-btn primary">Enable All</button>
+        <button id="leadonly" class="small-btn">Lead Only</button>
+        <button id="refresharena" class="small-btn">Refresh</button>
+      </div>
+    </div>
+    <div id="arenalist" class="list"></div>
+
+    <h2>Account 30d Performance</h2>
+    <div class="card">
+      <div class="row stats" id="pnlstats"></div>
+      <canvas id="curve" height="160" style="margin-top:10px"></canvas>
+      <p class="muted small" id="curvenote" style="margin:8px 0 0"></p>
+    </div>
+    <div class="card" style="margin-top:8px">
+      <div class="small"><b>Outside the bot</b> <span class="muted">(30 days, exchange records)</span></div>
+      <div class="row stats" id="otherpnl" style="margin-top:6px"></div>
+      <p class="muted small" id="othernote" style="margin:6px 0 0"></p>
+    </div>
+  </section>
+
+  <!-- 2. SCANNER (Multi-strategy live signals per coin) -->
+  <section id="tab-scanner" class="tab">
+    <h2>Live Scanner</h2>
     <div id="scanner" class="list"></div>
   </section>
 
+  <!-- 3. TRADES (Strategy-tagged positions & history) -->
   <section id="tab-trades" class="tab">
-    <h2>Bot positions</h2>
+    <h2>Bot Positions</h2>
     <div id="positions" class="list"></div>
-    <h2>Other positions <small class="muted">(not opened by the bot)</small></h2>
+    <h2>Other Positions <small class="muted">(outside bot)</small></h2>
     <div id="otherpositions" class="list"></div>
-    <h2>Bot history <small class="muted">(7 days)</small></h2>
+    <div class="section-head">
+      <h2>Bot History <small class="muted">(7d)</small></h2>
+    </div>
+    <div id="historyfilters" class="chips"></div>
     <div id="history" class="list"></div>
-    <h2>Other history <small class="muted">(7 days, outside the bot)</small></h2>
+    <h2>Other History <small class="muted">(7d, outside bot)</small></h2>
     <div id="otherhistory" class="list"></div>
   </section>
 
-  <section id="tab-pnl" class="tab">
-    <h2>Bot performance <small class="muted">(30 days)</small></h2>
-    <div class="row stats" id="pnlstats"></div>
-    <canvas id="curve" height="180"></canvas>
-    <p class="muted small" id="curvenote"></p>
-    <h2>Outside the bot <small class="muted">(30 days)</small></h2>
-    <div class="row stats" id="otherpnl"></div>
-    <p class="muted small" id="othernote"></p>
+  <!-- 4. BACKTEST & CANDLE CACHE -->
+  <section id="tab-backtest" class="tab">
+    <h2>Candle History Cache</h2>
+    <div class="card">
+      <p class="small muted">Pre-download 1m candles to SQLite so restarts and backtests run immediately.</p>
+      <div class="form-row">
+        <input id="dlSymbols" value="BTCUSDT,ETHUSDT,SOLUSDT" placeholder="Symbols">
+        <input id="dlDays" type="number" value="30" min="2" max="60" style="width:74px">
+      </div>
+      <div class="row gap" style="margin-top:8px">
+        <button id="dlBtn" class="primary small-btn">Download Candles</button>
+        <button id="cacheRefreshBtn" class="small-btn">Check Cache</button>
+      </div>
+      <div id="cacheStatus" class="sub" style="margin-top:8px">Checking cache…</div>
+    </div>
+
+    <h2>No-Cheating Multi-Strategy Backtest</h2>
+    <div class="card">
+      <p class="small muted">Causal bar-by-bar replay, future-mutation audit, purged walk-forward, and 2× cost stress.</p>
+      <div class="form-row">
+        <input id="btSymbols" value="BTCUSDT,ETHUSDT,SOLUSDT" placeholder="Symbols">
+        <input id="btDays" type="number" value="21" min="5" max="60" style="width:74px">
+      </div>
+      <div class="row gap" style="margin-top:8px">
+        <label class="small row" style="gap:6px"><input id="btDemo" type="checkbox"> Demo data</label>
+        <span class="grow"></span>
+        <button id="btRunBtn" class="primary small-btn">Run Anti-Cheat Backtest</button>
+      </div>
+      <div id="btAudit" class="sub" style="margin-top:8px"></div>
+      <div class="table-wrap" style="margin-top:8px">
+        <table>
+          <thead>
+            <tr>
+              <th>Strategy</th><th>OOS</th><th>Win%</th><th>Exp</th><th>PF 1×</th><th>PF 2×</th><th>Net</th><th>MC DD</th><th>2×</th>
+            </tr>
+          </thead>
+          <tbody id="btBody"><tr><td colspan="9" class="muted">Tap Run Anti-Cheat Backtest to rank all strategies.</td></tr></tbody>
+        </table>
+      </div>
+    </div>
   </section>
 
+  <!-- 5. CONTROL -->
   <section id="tab-control" class="tab">
     <h2>Control</h2>
     <div class="card">
-      <p><b>Kill switch</b>: stops new trades<span id="ksflat"></span>.</p>
+      <div class="row between">
+        <div>
+          <b>Fast Start from Cache</b>
+          <div class="sub">Skip 60m live wait when candle cache is loaded</div>
+        </div>
+        <button id="faststartbtn" class="toggle-btn">OFF</button>
+      </div>
+    </div>
+    <div class="card" style="margin-top:8px">
+      <p><b>Kill switch</b>: stops all new trades across every strategy<span id="ksflat"></span>.</p>
       <div class="row gap">
         <button id="kill" class="danger">Engage kill switch</button>
         <button id="release">Release</button>
       </div>
     </div>
-    <div class="card" id="blockedcard" hidden>
+    <div class="card" id="blockedcard" hidden style="margin-top:8px">
       <p><b>Blocked symbols</b>: a position the bot did not open was found. Check it on the exchange, then unblock.</p>
       <div id="blocked"></div>
     </div>
-    <div class="card"><p id="settingsinfo" class="small"></p>
+    <div class="card" style="margin-top:8px">
+      <p id="settingsinfo" class="small"></p>
       <div class="row gap" id="appactions" hidden>
-        <button data-app="openSettings">Settings</button>
+        <button data-app="openSettings" class="primary">Settings</button>
         <button data-app="restartBot">Restart bot</button>
         <button data-app="stopBot">Stop bot</button>
       </div>
@@ -80,14 +163,15 @@
   </section>
 </main>
 
-<nav>
-  <button data-tab="scanner" class="active">Scanner</button>
+<nav class="bottom-nav">
+  <button data-tab="strategies" class="active">Strategies</button>
+  <button data-tab="scanner">Scanner</button>
   <button data-tab="trades">Trades</button>
-  <button data-tab="pnl">P&amp;L</button>
+  <button data-tab="backtest">Backtest</button>
   <button data-tab="control">Control</button>
- <a href="/arena" onclick="const t=sessionStorage.getItem('orderflow_token');if(t)this.href='/arena#token='+encodeURIComponent(t);" style="margin-left:8px;padding:4px 8px;border-radius:6px;background:#38bdf8;color:#0f172a;font-weight:700;text-decoration:none;font-size:12px">Arena</a></nav>
+</nav>
 
-<dialog id="detail"><div id="detailbody"></div><form method="dialog"><button>Close</button></form></dialog>
+<dialog id="detail"><div id="detailbody"></div><form method="dialog"><button style="margin-top:10px;width:100%">Close</button></form></dialog>
 <div id="toast" hidden></div>
 <script src="app.js"></script>
 </body>

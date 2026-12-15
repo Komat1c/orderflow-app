@@ -79,6 +79,20 @@ def status_view(rt: Runtime) -> dict[str, Any]:
         ),
         "feed": rt.s.runtime.feed.value,
         "strategy": rt.s.runtime.strategy,
+        "bybit_demo": rt.venue is Venue.BYBIT_LINEAR and rt.s.execution.bybit.use_demo_trading,
+        "multi_strategy_live": (
+            rt.multi_strategy_live_override
+            if getattr(rt, "multi_strategy_live_override", None) is not None
+            else bool(getattr(rt.s.runtime, "multi_strategy_live", True))
+        ),
+        "fast_start_from_cache": (
+            rt.fast_start_override
+            if getattr(rt, "fast_start_override", None) is not None
+            else bool(getattr(rt.s.runtime, "fast_start_from_cache", False))
+        ),
+        "active_strategies": (
+            rt.arena.active_names() if getattr(rt, "arena", None) is not None else [rt.s.runtime.strategy]
+        ),
         "require_approval": rt.s.runtime.require_approval,
         "now": rt.now(),
         "started": rt.started,
@@ -87,7 +101,7 @@ def status_view(rt: Runtime) -> dict[str, Any]:
         "engine": eng.status() if eng else None,
         "positions": positions_view(rt),
         "approvals": [{
-            "id": a.approval_id, "symbol": a.symbol, "score": round(a.signal.score, 2),
+            "id": a.approval_id, "symbol": a.symbol, "strategy": getattr(a, "strategy", rt.s.runtime.strategy), "score": round(a.signal.score, 2),
             "rr": round(a.signal.rr or 0, 2), "entry": a.signal.entry, "stop": a.signal.stop,
             "targets": [t.price for t in a.signal.targets], "expires": a.expires,
         } for a in rt.approvals.values()],
@@ -136,6 +150,7 @@ def scanner_view(rt: Runtime) -> list[dict[str, Any]]:
             "score": round(sig.score, 2) if sig else None,
             "rr": round(sig.rr, 2) if sig and sig.rr is not None else None,
             "rejections": list(sig.rejections) if sig else [],
+            "strategy_signals": getattr(v, "strategy_signals", {}),
         })  # fmt: skip
     return rows
 
@@ -191,7 +206,7 @@ def trades_view(rt: Runtime, days: int) -> list[dict[str, Any]]:
         return []
     since = rt.now() - timedelta(days=days)
     return [{
-        "trade_id": t.trade_id, "symbol": t.symbol, "state": t.state.value,
+        "trade_id": t.trade_id, "symbol": t.symbol, "strategy": getattr(t, "strategy", "standard"), "state": t.state.value,
         "created": t.created_ts, "closed": t.closed_ts, "qty": t.filled_qty,
         "entry": t.avg_entry, "stop": t.stop_price, "exit_reason": t.exit_reason,
         "net_pnl": t.net_pnl, "fees": t.fees, "score": round(t.score, 2),
@@ -348,6 +363,12 @@ class Api:
                     rt, str(payload.get("strategy", "")), bool(payload.get("enabled", True))
                 )
             )
+        if parts == ["arena", "all"]:
+            from orderflow.runtime.arena_api import set_all_arena_strategies
+            return ok(set_all_arena_strategies(rt, bool(payload.get('enabled', True)), bool(payload.get('keep_primary', False))))
+        if parts == ["arena", "mode"]:
+            from orderflow.runtime.arena_api import set_arena_mode
+            return ok(set_arena_mode(rt, payload.get('multi_strategy_live'), payload.get('fast_start_from_cache')))
         if parts == ["arena", "reset"]:
             from orderflow.runtime.arena_api import reset_arena_strategy
             return ok(await reset_arena_strategy(rt, str(payload.get("strategy", ""))))

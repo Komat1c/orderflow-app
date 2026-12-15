@@ -166,6 +166,7 @@ class ManagedTrade:
     exit_reason: str | None = None
     closed_ts: datetime | None = None
     events: list[str] = field(default_factory=list)
+    strategy: str = "standard"
 
     def next_id(self, prefix: str, role: OrderRole) -> str:
         self.seq += 1
@@ -225,6 +226,7 @@ class ManagedTrade:
             "breakeven": self.breakeven, "exit_reason": self.exit_reason,
             "closed_ts": self.closed_ts.isoformat() if self.closed_ts else None,
             "events": self.events,
+            "strategy": self.strategy,
         }  # fmt: skip
 
     @classmethod
@@ -243,6 +245,7 @@ class ManagedTrade:
             breakeven=d["breakeven"], exit_reason=d["exit_reason"],
             closed_ts=datetime.fromisoformat(d["closed_ts"]) if d["closed_ts"] else None,
             events=list(d["events"]),
+            strategy=str(d.get("strategy") or "standard"),
         )  # fmt: skip
         for o in d["orders"]:
             req = OrderRequest(

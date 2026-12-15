@@ -60,6 +60,8 @@ class Approval:
     created: datetime
     expires: datetime
     atr: Decimal | None = None
+    strategy: str = "standard"
+    strategy_settings: Settings | None = None
 
 
 @dataclass
@@ -74,6 +76,7 @@ class SymbolView:
     note: str = "warming up"
     last_refusal: tuple[tuple[str, ...], datetime] | None = None
     next_scan: datetime | None = None
+    strategy_signals: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 def is_bot_close(rec: ClosedPosition, bot: Sequence[ManagedTrade], window: timedelta) -> bool:
@@ -126,6 +129,8 @@ class Runtime:
         self.engine: ExecutionEngine | None = None
         self.arena: StrategyArena | None = None
         self.candle_cache_path: Path | None = None
+        self.multi_strategy_live_override: bool | None = None
+        self.fast_start_override: bool | None = None
         self.paper: PaperBroker | None = None
         self.started: datetime | None = None
         self.phase = "starting"
@@ -300,16 +305,56 @@ class Runtime:
         if result is None:
             view.signal, view.note = None, "not at a 3D/7D low"
             return
+        arena_sigs: dict[str, TradeSignal] = {}
         if self.arena is not None:
-            await self.arena.on_scan(sym, result, view.live_since)
-        signal = score_setup(result, self.s)
+            arena_sigs = await self.arena.on_scan(sym, result, view.live_since)
+            view.strategy_signals = {
+                name: {
+                    "decision": sig.decision.value,
+                    "score": round(sig.score, 2),
+                    "rr": round(sig.rr, 2) if sig.rr is not None else None,
+                    "accepted": sig.accepted,
+                }
+                for name, sig in arena_sigs.items()
+            }
+        signal = arena_sigs.get(self.s.runtime.strategy) or score_setup(result, self.s)
         view.signal = signal
         view.note = signal.decision.value
         log_decision(signal, self.data_path(self.s.scoring.decision_log_path))
-        if signal.accepted:
-            await self._on_accepted(sym, signal)
+        multi_live = (
+            self.multi_strategy_live_override
+            if self.multi_strategy_live_override is not None
+            else bool(getattr(self.s.runtime, 'multi_strategy_live', True))
+        )
+        if multi_live and self.arena is not None and arena_sigs:
+            accepted = [
+                (name, sig, self.arena.runners[name].settings)
+                for name, sig in arena_sigs.items()
+                if sig.accepted and name in self.arena.runners
+            ]
+            if accepted:
+                accepted.sort(
+                    key=lambda x: (x[0] == self.s.runtime.strategy, x[1].score),
+                    reverse=True,
+                )
+                win_name, win_sig, win_settings = accepted[0]
+                view.note = f'accept ({win_name})'
+                await self._on_accepted(
+                    sym, win_sig, strategy=win_name, strategy_settings=win_settings
+                )
+        elif signal.accepted:
+            await self._on_accepted(
+                sym, signal, strategy=self.s.runtime.strategy, strategy_settings=self.s
+            )
 
-    async def _on_accepted(self, sym: str, signal: TradeSignal) -> None:
+    async def _on_accepted(
+        self,
+        sym: str,
+        signal: TradeSignal,
+        *,
+        strategy: str | None = None,
+        strategy_settings: Settings | None = None,
+    ) -> None:
         assert self.engine is not None
         view = self.views[sym]
         if any(t.symbol == sym for t in self.engine.trades.values()):
@@ -317,7 +362,11 @@ class Runtime:
         if any(a.symbol == sym for a in self.approvals.values()):
             return
         live_for = (self.now() - view.live_since) if view.live_since else timedelta(0)
-        fast_start = bool(getattr(self.s.runtime, 'fast_start_from_cache', False))
+        fast_start = (
+            self.fast_start_override
+            if self.fast_start_override is not None
+            else bool(getattr(self.s.runtime, 'fast_start_from_cache', False))
+        )
         if not fast_start and live_for < timedelta(minutes=self.s.runtime.min_live_minutes):
             minutes = int(live_for.total_seconds() // 60)
             need = self.s.runtime.min_live_minutes
@@ -333,6 +382,8 @@ class Runtime:
                 now,
                 now + timedelta(seconds=self.s.runtime.approval_timeout_s),
                 atr=sig_atr,
+                strategy=strategy or self.s.runtime.strategy,
+                strategy_settings=strategy_settings,
             )
             self.approvals[a.approval_id] = a
             self.emit("approval_needed", {
@@ -340,7 +391,9 @@ class Runtime:
                 "rr": round(signal.rr or 0, 2), "expires_s": int(self.s.runtime.approval_timeout_s),
             })  # fmt: skip
             return
-        _, reasons = await self.engine.submit(signal)
+        _, reasons = await self.engine.submit(
+            signal, strategy=strategy or self.s.runtime.strategy, strategy_settings=strategy_settings
+        )
         if reasons:
             self._refused(sym, reasons)
 
@@ -380,7 +433,9 @@ class Runtime:
                     False,
                     f"price moved {drift:.2f} since the signal (> {self.s.runtime.max_entry_drift_atr} ATR)",
                 )
-        trade, reasons = await self.engine.submit(a.signal)
+        trade, reasons = await self.engine.submit(
+            a.signal, strategy=a.strategy, strategy_settings=a.strategy_settings
+        )
         if trade is None:
             return False, "; ".join(reasons)
         return True, f"submitted {trade.trade_id}"

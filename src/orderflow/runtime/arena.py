@@ -1,19 +1,22 @@
-"""Multi-Strategy Arena: run multiple strategy profiles in parallel on the live feed.
+"""Multi-Strategy Arena: run multiple strategy profiles simultaneously on the live feed.
 
 Each strategy runs in its own isolated virtual execution engine (PaperBroker +
 ExecutionEngine + per-strategy SQLite StateStore) on the exact same live market
-data and closed footprint scans. This lets you compare every strategy side-by-side
-with individual statistics without conflicting with Bybit one-way live positions.
+data and closed footprint scans. When ``multi_strategy_live`` is enabled, accepted
+signals from any active strategy can also route into the live/primary broker with
+automatic symbol-lock protection so two strategies never collide on one-way Bybit.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +37,19 @@ log = logging.getLogger("orderflow.arena")
 
 STANDARD_STRATEGY = "standard"
 UTC = timezone.utc
+
+STRATEGY_LABELS: dict[str, str] = {
+    "standard": "Standard",
+    "deep_sweep": "Deep Sweep",
+    "mle2_maker": "MLE 2.0 Maker",
+    "conservative": "Conservative",
+    "active_reversal": "Active Reversal",
+    "fast_test": "Fast Test",
+}
+
+
+def strategy_label(name: str) -> str:
+    return STRATEGY_LABELS.get(name, name.replace("_", " ").title())
 
 
 def _deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
@@ -56,6 +72,27 @@ def discover_strategies(config_dir: Path) -> list[str]:
     return [STANDARD_STRATEGY, *found]
 
 
+def _settings_to_dict(base_settings: Settings) -> dict[str, Any]:
+    if hasattr(base_settings, "model_dump"):
+        try:
+            return base_settings.model_dump(mode="json")
+        except TypeError:
+            return base_settings.model_dump()
+
+    def _plain(x: Any) -> Any:
+        if isinstance(x, Enum):
+            return x.value
+        if dataclasses.is_dataclass(x):
+            return {f.name: _plain(getattr(x, f.name)) for f in dataclasses.fields(x)}
+        if isinstance(x, dict):
+            return {k: _plain(v) for k, v in x.items()}
+        if isinstance(x, (list, tuple)):
+            return [_plain(v) for v in x]
+        return x
+
+    return _plain(base_settings)
+
+
 def build_profile_settings(
     base_settings: Settings,
     config_dir: Path,
@@ -63,22 +100,8 @@ def build_profile_settings(
     *,
     force_paper: bool = True,
 ) -> Settings:
-    """Layer a strategy profile over base settings cleanly using Pydantic validation."""
-    if hasattr(base_settings, "model_dump"):
-        try:
-            raw = base_settings.model_dump(mode="json")
-        except TypeError:
-            raw = base_settings.model_dump()
-    else:
-        import dataclasses
-        from enum import Enum
-        def _plain(x):
-            if isinstance(x, Enum): return x.value
-            if dataclasses.is_dataclass(x): return {f.name: _plain(getattr(x, f.name)) for f in dataclasses.fields(x)}
-            if isinstance(x, dict): return {k: _plain(v) for k, v in x.items()}
-            if isinstance(x, (list, tuple)): return [_plain(v) for v in x]
-            return x
-        raw = _plain(base_settings)
+    """Layer a strategy profile over base settings cleanly using config validation."""
+    raw = _settings_to_dict(base_settings)
     if strategy_name != STANDARD_STRATEGY:
         profile_file = config_dir / "profiles" / f"{strategy_name}.yaml"
         if profile_file.is_file():
@@ -115,6 +138,7 @@ def compute_strategy_stats(
     *,
     enabled: bool,
     is_primary: bool,
+    live_eligible: bool = False,
     signals_accepted: int = 0,
     signals_rejected: int = 0,
 ) -> dict[str, Any]:
@@ -161,9 +185,10 @@ def compute_strategy_stats(
 
     return {
         "strategy": strategy,
-        "label": strategy.replace("_", " ").title(),
+        "label": strategy_label(strategy),
         "enabled": enabled,
         "is_primary": is_primary,
+        "live_eligible": live_eligible,
         "start_equity": round(start_equity, 2),
         "equity": round(current_equity, 2),
         "net_pnl": round(net_realized, 2),
@@ -187,6 +212,7 @@ def compute_strategy_stats(
             {
                 "trade_id": t.trade_id,
                 "symbol": t.symbol,
+                "strategy": strategy,
                 "state": t.state.value,
                 "entry": str(t.avg_entry or t.entry_ref),
                 "stop": str(t.stop_price),
@@ -214,7 +240,7 @@ class StrategyRunner:
 
 
 class StrategyArena:
-    """Runs multiple strategy profiles in parallel shadow engines with per-strategy stats."""
+    """Runs multiple strategy profiles in parallel shadow engines with live routing support."""
 
     def __init__(
         self,
@@ -235,6 +261,12 @@ class StrategyArena:
         self.news = news or []
         self._clock = clock or (lambda: datetime.now(UTC))
         self.primary_strategy = base_settings.runtime.strategy
+        self.multi_strategy_live: bool = bool(
+            getattr(base_settings.runtime, "multi_strategy_live", True)
+        )
+        self.fast_start_from_cache: bool = bool(
+            getattr(base_settings.runtime, "fast_start_from_cache", False)
+        )
         self.start_equity = float(
             getattr(
                 base_settings.runtime,
@@ -242,14 +274,21 @@ class StrategyArena:
                 base_settings.account.paper_starting_balance,
             )
         )
+        discovered = discover_strategies(config_dir)
         configured = (
-            strategies
+            list(strategies)
             if strategies is not None
-            else list(getattr(base_settings.runtime, "arena_strategies", []) or [])
+            else list(getattr(base_settings.runtime, "arena_strategies", None) or [])
         )
-        self.strategy_names: list[str] = configured or discover_strategies(config_dir)
-        if self.primary_strategy not in self.strategy_names:
-            self.strategy_names.insert(0, self.primary_strategy)
+        if strategies is not None:
+            self.strategy_names = list(dict.fromkeys(configured))
+            self._configured_active: set[str] | None = set(self.strategy_names)
+        else:
+            # Show every bundled strategy in the UI; activate the ones checked in Settings.
+            all_names = list(dict.fromkeys([*discovered, *configured, self.primary_strategy]))
+            self.strategy_names = all_names
+            self._configured_active = set(configured) if configured else None
+
         self.runners: dict[str, StrategyRunner] = {}
         self._arena_dir = self.data_dir / "arena"
 
@@ -258,15 +297,22 @@ class StrategyArena:
         for name in self.strategy_names:
             await self._init_runner(name)
 
-    async def _init_runner(self, name: str) -> None:
+    async def _init_runner(self, name: str, *, force_enabled: bool | None = None) -> None:
         try:
             s = build_profile_settings(self.base_settings, self.config_dir, name, force_paper=True)
         except Exception as exc:  # noqa: BLE001
             log.warning("arena: skipping invalid strategy %s: %s", name, exc)
             return
         store = StateStore(self._arena_dir / f"{name}.sqlite")
-        saved_enabled = store.get("arena_enabled")
-        enabled = True if saved_enabled is None else bool(saved_enabled)
+        if force_enabled is not None:
+            enabled = force_enabled
+            store.put("arena_enabled", enabled)
+        elif self._configured_active is not None:
+            enabled = name in self._configured_active
+            store.put("arena_enabled", enabled)
+        else:
+            saved_enabled = store.get("arena_enabled")
+            enabled = True if saved_enabled is None else bool(saved_enabled)
         paper = PaperBroker(
             self.instruments,
             s.execution.paper,
@@ -301,6 +347,9 @@ class StrategyArena:
             except Exception:  # noqa: BLE001
                 pass
 
+    def active_names(self) -> list[str]:
+        return [name for name, r in self.runners.items() if r.enabled]
+
     def set_enabled(self, name: str, enabled: bool) -> bool:
         runner = self.runners.get(name)
         if runner is None:
@@ -309,17 +358,25 @@ class StrategyArena:
         runner.store.put("arena_enabled", enabled)
         return True
 
+    def set_all_enabled(self, enabled: bool, *, keep_primary: bool = False) -> list[str]:
+        for name, runner in self.runners.items():
+            val = True if (keep_primary and name == self.primary_strategy) else bool(enabled)
+            runner.enabled = val
+            runner.store.put("arena_enabled", val)
+        return self.active_names()
+
     async def reset_strategy(self, name: str) -> bool:
         runner = self.runners.get(name)
         if runner is None:
             return False
+        was_enabled = runner.enabled
         runner.store.close()
         db_file = self._arena_dir / f"{name}.sqlite"
         for suffix in ("", "-wal", "-shm"):
             p = Path(f"{db_file}{suffix}")
             if p.exists():
                 p.unlink()
-        await self._init_runner(name)
+        await self._init_runner(name, force_enabled=was_enabled)
         return True
 
     async def on_trade(self, trade: Trade) -> None:
@@ -348,12 +405,14 @@ class StrategyArena:
             r.signals_accepted += 1
             if any(t.symbol == sym for t in r.engine.trades.values()):
                 continue
-            fast_start = bool(getattr(r.settings.runtime, "fast_start_from_cache", False))
+            fast_start = self.fast_start_from_cache or bool(
+                getattr(r.settings.runtime, "fast_start_from_cache", False)
+            )
             if not fast_start and r.settings.runtime.min_live_minutes > 0:
                 live_for = (now - live_since) if live_since else timedelta(0)
                 if live_for < timedelta(minutes=r.settings.runtime.min_live_minutes):
                     continue
-            await r.engine.submit(sig)
+            await r.engine.submit(sig, strategy=name, strategy_settings=r.settings)
         return signals
 
     async def on_tick(self) -> None:
@@ -379,8 +438,11 @@ class StrategyArena:
         for name, r in self.runners.items():
             trades = r.store.trades_since(since)
             upnl = self._unrealized_for(r)
-            realized_sum = sum((float(t.net_pnl) for t in trades if t.state is TradeState.CLOSED), 0.0)
+            realized_sum = sum(
+                (float(t.net_pnl) for t in trades if t.state is TradeState.CLOSED), 0.0
+            )
             eq = r.start_equity + realized_sum + upnl
+            live_ok = r.enabled and (self.multi_strategy_live or name == self.primary_strategy)
             rows.append(
                 compute_strategy_stats(
                     name,
@@ -390,12 +452,14 @@ class StrategyArena:
                     upnl,
                     enabled=r.enabled,
                     is_primary=(name == self.primary_strategy),
+                    live_eligible=live_ok,
                     signals_accepted=r.signals_accepted,
                     signals_rejected=r.signals_rejected,
                 )
             )
         rows.sort(
             key=lambda x: (
+                x["enabled"],
                 x["trades"] > 0,
                 x["expectancy_r"],
                 x["total_pnl"],
@@ -403,9 +467,15 @@ class StrategyArena:
             ),
             reverse=True,
         )
-        best = next((r["strategy"] for r in rows if r["trades"] > 0 and r["total_pnl"] > 0), None)
+        best = next(
+            (r["strategy"] for r in rows if r["trades"] > 0 and r["total_pnl"] > 0), None
+        )
         return {
             "primary_strategy": self.primary_strategy,
+            "multi_strategy_live": self.multi_strategy_live,
+            "fast_start_from_cache": self.fast_start_from_cache,
+            "active_count": len(self.active_names()),
+            "total_count": len(self.runners),
             "recommended_best": best,
             "strategies": rows,
         }

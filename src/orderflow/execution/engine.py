@@ -163,7 +163,13 @@ class ExecutionEngine:
 
     # ------------------------------------------------------------------ entries
 
-    async def submit(self, signal: TradeSignal) -> tuple[ManagedTrade | None, list[str]]:
+    async def submit(
+        self,
+        signal: TradeSignal,
+        *,
+        strategy: str | None = None,
+        strategy_settings: Settings | None = None,
+    ) -> tuple[ManagedTrade | None, list[str]]:
         now = self.now()
         if not signal.accepted or signal.stop is None or signal.risk is None:
             return None, ["signal was rejected by scoring"]
@@ -172,14 +178,16 @@ class ExecutionEngine:
             return None, [f"unknown instrument {signal.symbol}"]
         day = await self._ensure_day()
         equity = await self.broker.equity()
+        eff = strategy_settings or self.s
+        strat_name = strategy or eff.runtime.strategy
         reasons = trade_gates(
             now=now, symbol=signal.symbol, equity=equity, day=day,
             open_symbols=[t.symbol for t in self.trades.values()],
             kill_switch=self.kill_switch, blocked_symbols=sorted(self.blocked),
-            news=self.news, risk=self.s.risk, last_stop_out=self._last_stop_out,
+            news=self.news, risk=eff.risk, last_stop_out=self._last_stop_out,
             last_close_ts=self._last_close_ts,
         )  # fmt: skip
-        size = size_position(equity, signal.entry, signal.risk, inst, self.s.risk, self.cfg)
+        size = size_position(equity, signal.entry, signal.risk, inst, eff.risk, eff.execution)
         if size.risk_amount == ZERO:
             reasons.append(size.reason or "could not size position")
         if reasons:
@@ -189,7 +197,7 @@ class ExecutionEngine:
             trade_id=uuid.uuid4().hex[:8], symbol=signal.symbol, side=Side.BUY, created_ts=now,
             planned_qty=size.qty, entry_ref=signal.entry, stop_price=signal.stop,
             targets=[PlannedTarget(t.price, t.allocation, t.label) for t in signal.targets],
-            risk_per_unit=signal.risk, score=signal.score,
+            risk_per_unit=signal.risk, score=signal.score, strategy=strat_name,
         )  # fmt: skip
         trade.log(
             now,
@@ -203,13 +211,14 @@ class ExecutionEngine:
             "trade_submitted",
             trade_id=trade.trade_id,
             symbol=trade.symbol,
+            strategy=trade.strategy,
             qty=str(size.qty),
             entry=str(signal.entry),
             stop=str(signal.stop),
             targets=[str(t.price) for t in signal.targets],
             score=round(signal.score, 2),
         )
-        if self.s.scoring.entry is EntryMode.LIMIT_POST_ONLY:
+        if eff.scoring.entry is EntryMode.LIMIT_POST_ONLY:
             tick = inst.tick_size
             limit_price = (signal.entry / tick).to_integral_value(rounding=ROUND_FLOOR) * tick
             await self._place(
@@ -608,6 +617,7 @@ class ExecutionEngine:
             "trade_closed",
             trade_id=trade.trade_id,
             symbol=trade.symbol,
+            strategy=trade.strategy,
             reason=reason,
             net_pnl=f"{trade.net_pnl:.2f}",
             state=trade.state.value,
@@ -808,7 +818,7 @@ class ExecutionEngine:
                 "consecutive_losses": self.day.consecutive_losses,
             },
             "open_trades": [{
-                "trade_id": t.trade_id, "symbol": t.symbol, "state": t.state.value,
+                "trade_id": t.trade_id, "symbol": t.symbol, "strategy": t.strategy, "state": t.state.value,
                 "qty": str(t.open_qty), "avg_entry": str(t.avg_entry), "stop": str(t.stop_price),
                 "targets": [{"price": str(x.price), "filled": x.filled} for x in t.targets],
                 "realized_pnl": str(t.realized_pnl), "fees": str(t.fees),
