@@ -1,0 +1,77 @@
+{
+  "symbols": [
+    "SOLUSDT"
+  ],
+  "first": "2026-12-12",
+  "last": "2026-12-14",
+  "verdict": "NOT ENOUGH EVIDENCE",
+  "configured": {
+    "Trades": 0,
+    "Win rate": "0%",
+    "Avg win (R)": "0.00",
+    "Avg loss (R)": "0.00",
+    "Expectancy (R)": "0.000",
+    "Profit factor": "n/a",
+    "Net P&L": "+0.00",
+    "Return": "+0.0%",
+    "Max drawdown": "0.0%",
+    "Sharpe": "n/a",
+    "Sortino": "n/a",
+    "Avg hold (h)": "0.0"
+  },
+  "oos": {
+    "Trades": 0,
+    "Win rate": "0%",
+    "Avg win (R)": "0.00",
+    "Avg loss (R)": "0.00",
+    "Expectancy (R)": "0.000",
+    "Profit factor": "n/a",
+    "Net P&L": "+0.00",
+    "Return": "+0.0%",
+    "Max drawdown": "0.0%",
+    "Sharpe": "n/a",
+    "Sortino": "n/a",
+    "Avg hold (h)": "0.0"
+  },
+  "oos_ci": null,
+  "folds": [
+    {
+      "Fold": 1,
+      "Train from": "2026-12-11",
+      "Test": "2026-12-12 \u2192 2026-12-13",
+      "Chosen score / R:R": "0.6 / 2.0",
+      "How": "default (too few training trades)",
+      "Train exp. (R)": "n/a",
+      "Train trades": 0,
+      "Test trades": 0,
+      "Test exp. (R)": "n/a"
+    },
+    {
+      "Fold": 2,
+      "Train from": "2026-12-11",
+      "Test": "2026-12-13 \u2192 2026-12-14",
+      "Chosen score / R:R": "0.6 / 2.0",
+      "How": "default (too few training trades)",
+      "Train exp. (R)": "n/a",
+      "Train trades": 0,
+      "Test trades": 0,
+      "Test exp. (R)": "n/a"
+    },
+    {
+      "Fold": 3,
+      "Train from": "2026-12-11",
+      "Test": "2026-12-14 \u2192 2026-12-14",
+      "Chosen score / R:R": "0.6 / 2.0",
+      "How": "default (too few training trades)",
+      "Train exp. (R)": "n/a",
+      "Train trades": 0,
+      "Test trades": 0,
+      "Test exp. (R)": "n/a"
+    }
+  ],
+  "in_sample_best": [
+    0.4,
+    1.5
+  ],
+  "candidates": 11
+}
