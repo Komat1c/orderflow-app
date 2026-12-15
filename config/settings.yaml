@@ -68,6 +68,7 @@ risk:
   max_daily_loss_pct: 2.0
   max_open_trades: 3
   max_trades_per_day: 6
+  cooldown_after_stop_minutes: 120  # no new trade on a symbol this long after a losing stop (0 = off)
 
 # ---------------------------------------------------------------- module 1: low scanner
 scanner:
@@ -207,7 +208,7 @@ scoring:
   min_rr: 2.0                         # reject below 2:1 (after fees and slippage)
   rr_basis: weighted                  # weighted: allocation-weighted targets | first: target 1 only
   weights:
-    failed_sweep: 0.20                # swept the low, no follow-through, reclaimed
+    failed_sweep: 0.20                # sweep quality (see trap_credit and the vetoes below)
     excess: 0.05                      # buying tail at today's low (a poor low turned into excess)
     absorption: 0.15                  # passive buyers absorbed selling at the low
     exhaustion: 0.15                  # module 6 score
@@ -215,7 +216,9 @@ scoring:
     value_reclaim: 0.15               # responsive at the low, VAL reclaimed
     gamma: 0.10                       # positive gamma / near the put wall (BTC, ETH only)
     invalidation: 0.10                # a clean LVN to hide the stop behind
-  trap_credit: 0.6                    # follow-through below the low, then reclaimed
+  trap_credit: 1.0                    # follow-through below the low, then reclaimed
+  veto_no_follow_through_sweep: true  # reject shallow sweeps (dipped below, no follow-through)
+  veto_imbalance_down: true           # reject lows hit while value migrates down (else penalty below)
   at_low_untested_credit: 0.3         # at the low but not swept yet
   absorption_pending_credit: 0.6
   iceberg_bonus: 0.2

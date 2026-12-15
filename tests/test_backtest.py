@@ -119,6 +119,18 @@ def test_portfolio_daily_loss_limit(settings: Settings, cal: SessionCalendar) ->
     assert len(res.taken) == 5 and res.skipped["daily loss limit"] == 1
 
 
+def test_portfolio_cooldown_after_stop(settings: Settings, cal: SessionCalendar) -> None:
+    cfg = settings.model_copy(
+        update={"risk": settings.risk.model_copy(update={"cooldown_after_stop_minutes": 120})}
+    )
+    loser = closed(cand("a"), 30, [100, 90])  # stopped at T0 + 30 min
+    soon = closed(cand("b", ts=T0 + timedelta(minutes=60)), 30, [100, 121])
+    later = closed(cand("c", ts=T0 + timedelta(minutes=200)), 30, [100, 121])
+    res = simulate_portfolio([loser, soon, later], cfg, cal, 0.6, 2.0, 10_000)
+    assert [t.candidate.cid for t in res.taken] == ["a", "c"]
+    assert res.skipped == {"cooldown after a stop-out": 1}
+
+
 def test_portfolio_max_open(settings: Settings, cal: SessionCalendar) -> None:
     cs = [closed(cand(f"o{i}", f"S{i}", ts=T0 + timedelta(minutes=i)), 600, [100, 121])
           for i in range(5)]  # fmt: skip

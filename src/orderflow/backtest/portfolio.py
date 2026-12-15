@@ -6,6 +6,7 @@ exactly as the engine would gate them:
 * one position per symbol (a later signal on the same symbol waits until it closes);
 * at most ``risk.max_open_trades`` open, ``risk.max_trades_per_day`` per Cairo session;
 * no new trade once the session's realised loss reaches ``risk.max_daily_loss_pct``;
+* no new trade on a symbol within ``risk.cooldown_after_stop_minutes`` of a losing stop;
 * size = ``risk.risk_per_trade_pct`` of current (realised) equity per trade, so a trade's
   P&L is its R multiple times that amount (compounding).
 
@@ -17,11 +18,13 @@ from __future__ import annotations
 import heapq
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from orderflow.backtest.simulate import Candidate
 from orderflow.core.config import Settings
 from orderflow.core.sessions import SessionCalendar
+
+LOSING_STOPS = ("stop", "entry below stop")
 
 
 @dataclass(frozen=True)
@@ -65,6 +68,8 @@ def simulate_portfolio(
     seq = 0
 
     max_leverage = settings.execution.max_leverage
+    cooldown = timedelta(minutes=risk.cooldown_after_stop_minutes)
+    last_stop: dict[str, datetime] = {}
 
     def roll_day(d: date) -> None:
         nonlocal day, day_start, day_count
@@ -79,6 +84,8 @@ def simulate_portfolio(
             pnl = c.r * risk_usd
             equity += pnl
             open_by_symbol.pop(c.symbol, None)
+            if c.exit_reason in LOSING_STOPS:
+                last_stop[c.symbol] = ex_ts
             res.taken.append(Taken(c, risk_usd, pnl))
             res.equity_curve.append((ex_ts, equity))
 
@@ -98,6 +105,10 @@ def simulate_portfolio(
             continue
         if c.symbol in open_by_symbol:
             skip("already in a trade on the symbol")
+            continue
+        stopped = last_stop.get(c.symbol)
+        if cooldown and stopped is not None and c.entry_ts - stopped < cooldown:
+            skip("cooldown after a stop-out")
             continue
         if len(open_by_symbol) >= risk.max_open_trades:
             skip("max open trades")

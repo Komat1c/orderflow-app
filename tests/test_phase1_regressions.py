@@ -229,7 +229,8 @@ async def test_bybit_execution_before_order_sets_avg_entry_and_no_duplicate_targ
 async def test_bybit_order_before_execution_on_exit_records_late_fee_and_no_unattributed(
     btc: Instrument,
 ) -> None:
-    h = Harness(btc)
+    # Reopens the symbol right after a stop-out, so the stop-out cooldown is switched off.
+    h = Harness(btc, settings(risk={"cooldown_after_stop_minutes": 0}))
     t = await open_trade(h)
     [stop] = t.open_orders(OrderRole.STOP)
     fees_before = t.fees

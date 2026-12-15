@@ -103,6 +103,10 @@ class ExecutionEngine:
                      day["trades_opened"]) if day else None
         )  # fmt: skip
         self._loss_flattened_on: str | None = store.get("loss_flattened_on")
+        # symbol -> time of its last losing stop-out (persisted: survives restarts)
+        self._last_stop_out: dict[str, datetime] = {
+            k: datetime.fromisoformat(v) for k, v in (store.get("last_stop_out") or {}).items()
+        }
         broker.set_update_handler(self.on_update)
 
     # ------------------------------------------------------------------ plumbing
@@ -161,7 +165,7 @@ class ExecutionEngine:
             now=now, symbol=signal.symbol, equity=equity, day=day,
             open_symbols=[t.symbol for t in self.trades.values()],
             kill_switch=self.kill_switch, blocked_symbols=sorted(self.blocked),
-            news=self.news, risk=self.s.risk,
+            news=self.news, risk=self.s.risk, last_stop_out=self._last_stop_out,
         )  # fmt: skip
         size = size_position(equity, signal.entry, signal.risk, inst, self.s.risk, self.cfg)
         if size.risk_amount == ZERO:
@@ -525,6 +529,11 @@ class ExecutionEngine:
             trade.state = TradeState.CLOSED
         trade.exit_reason = reason
         trade.closed_ts = self.now()
+        if reason == "stop":  # losing stop (not breakeven): start the symbol's cooldown
+            self._last_stop_out[trade.symbol] = trade.closed_ts
+            self.store.put(
+                "last_stop_out", {k: v.isoformat() for k, v in self._last_stop_out.items()}
+            )
         trade.log(trade.closed_ts, f"closed: {reason}")
         self.trades.pop(trade.trade_id, None)
         self._recent_closed[trade.trade_id] = trade

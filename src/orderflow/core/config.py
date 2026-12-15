@@ -179,6 +179,7 @@ class RiskSettings(_Strict):
     max_daily_loss_pct: Positive
     max_open_trades: PositiveInt
     max_trades_per_day: PositiveInt
+    cooldown_after_stop_minutes: Annotated[int, Field(ge=0)] = 0
 
     @model_validator(mode="after")
     def _ceiling(self) -> RiskSettings:
@@ -479,6 +480,8 @@ class ScoringSettings(_Strict):
     rr_basis: RrBasis
     weights: dict[str, Annotated[float, Field(ge=0)]]
     trap_credit: Fraction
+    veto_no_follow_through_sweep: bool = False
+    veto_imbalance_down: bool = False
     at_low_untested_credit: Annotated[float, Field(ge=0, le=1)]
     absorption_pending_credit: Annotated[float, Field(ge=0, le=1)]
     iceberg_bonus: Annotated[float, Field(ge=0, le=1)]

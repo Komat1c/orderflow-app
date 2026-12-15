@@ -25,7 +25,23 @@ from orderflow.modules.volume_nodes import NodeKind, VolumeNode
 from orderflow.pipeline.replay import ScanResult
 from orderflow.sim.synthetic_options import synthetic_chain
 
-from .test_scan_end_to_end import S, run
+from .test_scan_end_to_end import S as S_DEFAULT
+from .test_scan_end_to_end import run
+
+# The mechanism tests below use the textbook shallow-sweep reversal as their base setup, so
+# they run with the data-driven vetoes off and the original trap credit; the vetoes have
+# their own tests at the end of the file.
+S = S_DEFAULT.model_copy(
+    update={
+        "scoring": S_DEFAULT.scoring.model_copy(
+            update={
+                "veto_no_follow_through_sweep": False,
+                "veto_imbalance_down": False,
+                "trap_credit": 0.6,
+            }
+        )
+    }
+)
 
 D = Decimal
 SWEEP = [(0, 100000), (2, 99400), (2.4, 98800), (2.75, 99400), (6, 99800)]
@@ -231,3 +247,28 @@ def test_vetoes_exclude_threshold_misses(base: ScanResult) -> None:
     below = replace(base.candidate, windows=(replace(w, reclaimed=False, sweep=SweepTag.PENDING),))
     v = score_setup(replace(base, candidate=below), S).vetoes
     assert len(v) == 1 and "still below" in v[0]
+
+
+# --- data-driven vetoes (defaults in settings.yaml) -----------------------------------------
+
+
+def test_shallow_sweep_is_vetoed_by_default(base: ScanResult) -> None:
+    sig = score_setup(with_evidence(base), S_DEFAULT)
+    assert sig.decision is Decision.REJECT
+    assert any("shallow sweep" in v for v in sig.vetoes)
+
+
+def test_deep_sweep_gets_full_credit_by_default(base: ScanResult) -> None:
+    w = max(base.candidate.windows, key=lambda x: x.sessions)
+    deep = replace(base.candidate, windows=(replace(w, sweep=SweepTag.FOLLOW_THROUGH),))
+    sig = score_setup(with_evidence(replace(base, candidate=deep)), S_DEFAULT)
+    assert sig.components["failed_sweep"] == 1.0
+    assert not any("shallow sweep" in v for v in sig.vetoes)
+
+
+def test_downtrend_low_is_vetoed_by_default(base: ScanResult) -> None:
+    assert base.context is not None
+    wins = tuple(replace(w, state=MarketState.IMBALANCE_DOWN) for w in base.context.windows)
+    r = replace(base, context=replace(base.context, windows=wins))
+    assert any("downtrend" in v for v in score_setup(r, S_DEFAULT).vetoes)
+    assert not any("downtrend" in v for v in score_setup(r, S).vetoes)  # switch off: penalty

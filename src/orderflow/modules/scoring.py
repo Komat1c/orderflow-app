@@ -5,8 +5,9 @@ One function, :func:`score_setup`, turns a :class:`ScanResult` (modules 1-7) int
 
 Components (each 0-1, weights in ``scoring.weights``)
 ------------------------------------------------------
-* ``failed_sweep``  swept the low with no follow-through and reclaimed it = 1;
-                    follow-through then reclaimed (a trap) = ``trap_credit``;
+* ``failed_sweep``  swept the low with no follow-through and reclaimed it = 1 (vetoed if
+                    ``veto_no_follow_through_sweep``); follow-through then reclaimed (sellers
+                    trapped below the low) = ``trap_credit``;
                     at the low but not swept yet = ``at_low_untested_credit``.
 * ``excess``        today's low has a buying tail = 1; a poor (flat) low = 0; else 0.3.
 * ``absorption``    holding bid absorption within ``absorption_max_distance_atr`` of
@@ -21,7 +22,12 @@ Components (each 0-1, weights in ``scoring.weights``)
 
 Components that cannot be computed (no GEX for SOL, say) are left out and the weights are
 renormalised; ``coverage`` reports the share of weight that was available. If value has
-been migrating down (imbalance), the score is multiplied by ``imbalance_down_penalty``.
+been migrating down (imbalance), the trade is vetoed if ``veto_imbalance_down``, otherwise
+the score is multiplied by ``imbalance_down_penalty``.
+
+The vetoes on shallow sweeps and on downtrend lows come from the first real-data backtest
+(Sep-Dec 2026, BTC/ETH/SOL), where both lost about 0.6-0.7R per setup. They are switches
+so their effect can be checked on other periods.
 
 Hard rejections (vetoes) apply regardless of score: price still below the low,
 initiative acceptance below the low, stop too wide, no target, R:R below ``min_rr``.
@@ -309,6 +315,10 @@ def score_setup(result: ScanResult, settings: Settings) -> TradeSignal:
 
     if w.swept and not w.reclaimed:
         rejections.append(f"price still below the {w.sessions}D low: no reclaim yet")
+    if cfg.veto_no_follow_through_sweep and w.sweep is SweepTag.NO_FOLLOW_THROUGH:
+        rejections.append(f"shallow sweep of the {w.sessions}D low (no follow-through)")
+    if cfg.veto_imbalance_down and cw is not None and cw.state is MarketState.IMBALANCE_DOWN:
+        rejections.append("value migrating down (downtrend): lows tend to keep breaking")
     if cw is not None and cw.low_auction.behavior is LowBehavior.INITIATIVE:
         rejections.append("initiative selling accepted below the low (continuation, not reversal)")
 

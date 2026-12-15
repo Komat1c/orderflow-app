@@ -186,6 +186,20 @@ async def test_stop_out_and_pnl(btc: Instrument) -> None:
     assert D(100) < loss < D(130)  # ~ the 0.5% risk budget (slippage/fees included in sizing)
 
 
+async def test_cooldown_after_stop_out_survives_restart(btc: Instrument) -> None:
+    h = Harness(btc, settings(risk={"cooldown_after_stop_minutes": 120}))
+    await h.engine.submit(signal())
+    await h.tick("100000")
+    await h.tick("99499")
+    assert not h.engine.trades  # stopped out
+    h.engine = restart(h)  # the stop-out time is persisted
+    trade, reasons = await h.engine.submit(signal())
+    assert trade is None and any(r.startswith("cooldown") for r in reasons)
+    h.t += timedelta(minutes=121)
+    trade, reasons = await h.engine.submit(signal())
+    assert trade is not None and not reasons
+
+
 async def test_all_targets(btc: Instrument) -> None:
     h = Harness(btc)
     await h.engine.submit(signal())

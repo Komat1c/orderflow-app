@@ -19,12 +19,13 @@ Gates (a new trade is refused if any fails)
 * ``max_open_trades`` reached, or a trade is already open on the symbol;
 * ``max_trades_per_day`` reached;
 * inside a high-impact news window;
-* the symbol is blocked (e.g. an unexplained position found during reconciliation).
+* the symbol is blocked (e.g. an unexplained position found during reconciliation);
+* the symbol had a losing stop-out less than ``cooldown_after_stop_minutes`` ago.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import ROUND_FLOOR, Decimal
@@ -136,9 +137,17 @@ def trade_gates(
     blocked_symbols: Sequence[str],
     news: Sequence[NewsEvent],
     risk: RiskSettings,
+    last_stop_out: Mapping[str, datetime] | None = None,
 ) -> list[str]:
     """Reasons to refuse a new trade (empty list = allowed)."""
     out: list[str] = []
+    stopped = (last_stop_out or {}).get(symbol)
+    cooldown = timedelta(minutes=risk.cooldown_after_stop_minutes)
+    if cooldown and stopped is not None and now - stopped < cooldown:
+        out.append(
+            f"cooldown: {symbol} stopped out at {stopped:%H:%M} UTC, "
+            f"waiting {risk.cooldown_after_stop_minutes} min"
+        )
     if kill_switch:
         out.append("kill switch engaged")
     loss_limit = day.start_equity * Decimal(str(risk.max_daily_loss_pct)) / _HUNDRED
