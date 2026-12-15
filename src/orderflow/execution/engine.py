@@ -38,7 +38,7 @@ import logging
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 from typing import Any
 
 from orderflow.core.config import DailyLossAction, OrphanAction, Settings
@@ -93,6 +93,7 @@ class ExecutionEngine:
         self._on_event = on_event
         self.trades: dict[str, ManagedTrade] = {}
         self._by_order: dict[str, str] = {}
+        self._recent_closed: dict[str, ManagedTrade] = {}
         ks = store.get("kill_switch", {"engaged": False})
         self.kill_switch: bool = bool(ks["engaged"])
         self.blocked: set[str] = set(store.get("blocked_symbols", []))
@@ -230,32 +231,95 @@ class ExecutionEngine:
 
     # ------------------------------------------------------------------ updates
 
+    @staticmethod
+    def _round_tick(price: Decimal, tick: Decimal) -> Decimal:
+        return (price / tick).to_integral_value(rounding=ROUND_CEILING) * tick
+
+    def _maybe_move_breakeven(self, trade: ManagedTrade, now: datetime, note: str = "") -> None:
+        n = self.cfg.move_stop_to_breakeven_after_targets
+        hit = sum(1 for t in trade.targets if t.filled)
+        if not (n and hit >= n and not trade.breakeven and trade.avg_entry is not None):
+            return
+        inst = self.instruments.get(trade.symbol)
+        if inst is None:
+            return
+        tick = inst.tick_size
+        be = self._round_tick(trade.avg_entry + tick * self.cfg.breakeven_offset_ticks, tick)
+        if be > trade.stop_price:
+            trade.stop_price = be
+            trade.breakeven = True
+            suffix = f" ({note})" if note else ""
+            trade.log(now, f"stop moved to breakeven {be}{suffix}")
+
     async def on_update(self, u: OrderUpdate) -> None:
         tid = self._by_order.get(u.client_id)
-        trade = self.trades.get(tid) if tid else None
-        if trade is None:
+        if tid is None:
             await self._unattributed(u)
             return
+        trade = self.trades.get(tid)
+        if trade is None:
+            # Known order for an already-closed trade (e.g. Bybit `execution` arriving
+            # after `order` FILLED closed the trade): attach late fees, never misattribute.
+            closed = self._recent_closed.get(tid)
+            if closed is not None and u.fee != ZERO:
+                st_closed = closed.orders.get(u.client_id)
+                if st_closed is not None:
+                    st_closed.fees += u.fee
+                closed.fees += u.fee
+                self._save(closed)
+            return
         st = trade.orders[u.client_id]
-        new_fill = max(u.cum_filled - st.cum_filled, ZERO)
-        st.status = u.status
-        st.cum_filled = max(st.cum_filled, u.cum_filled)
-        st.avg_price = u.avg_price or st.avg_price
-        st.fees += u.fee
-        st.reason = u.reason or st.reason
-        trade.fees += u.fee
-        price = u.last_fill_price or u.avg_price
+        was_terminal = st.status.terminal
+        old_filled = st.cum_filled
         role = st.request.role
+        price = u.last_fill_price or u.avg_price
+
+        # Monotonic status progression: never let a stale REST NEW or PARTIALLY_FILLED
+        # revert a more advanced or terminal WebSocket status.
+        defer_exit_fill = (
+            role is not OrderRole.ENTRY and u.cum_filled > old_filled and price is None
+        )
+        if not was_terminal and not defer_exit_fill:
+            if not (
+                st.status is OrderStatus.PARTIALLY_FILLED
+                and u.status in (OrderStatus.PENDING_NEW, OrderStatus.NEW)
+            ):
+                st.status = u.status
+
+        if u.fee != ZERO:
+            st.fees += u.fee
+            trade.fees += u.fee
+        st.reason = u.reason or st.reason
+
+        if defer_exit_fill:
+            new_fill = ZERO
+        else:
+            new_fill = max(u.cum_filled - old_filled, ZERO)
+            st.cum_filled = max(old_filled, u.cum_filled)
+
+        # Maintain weighted average fill price even when u.avg_price is None (Bybit execution).
+        if u.avg_price is not None:
+            st.avg_price = u.avg_price
+        elif new_fill > ZERO and u.last_fill_price is not None:
+            if st.avg_price is not None and old_filled > ZERO:
+                st.avg_price = (
+                    st.avg_price * old_filled + u.last_fill_price * new_fill
+                ) / (old_filled + new_fill)
+            else:
+                st.avg_price = u.last_fill_price
+
         if role is OrderRole.ENTRY:
-            await self._on_entry(trade, st, new_fill)
+            await self._on_entry(trade, st, new_fill, was_terminal)
         elif new_fill > ZERO and price is not None:
             await self._on_exit_fill(trade, st, new_fill, price)
-        elif u.status in (OrderStatus.REJECTED, OrderStatus.EXPIRED):
+        elif not was_terminal and st.status in (OrderStatus.REJECTED, OrderStatus.EXPIRED):
             await self._on_exit_failure(trade, st)
         if trade.trade_id in self.trades:
             self._save(trade)
 
-    async def _on_entry(self, trade: ManagedTrade, st: OrderState, new_fill: Decimal) -> None:
+    async def _on_entry(
+        self, trade: ManagedTrade, st: OrderState, new_fill: Decimal, was_terminal: bool
+    ) -> None:
         now = self.now()
         if new_fill > ZERO:
             trade.filled_qty = st.cum_filled
@@ -267,10 +331,14 @@ class ExecutionEngine:
                 await self.flatten(trade, f"entry filled at {trade.avg_entry}, at or below stop")
                 return
             await self._sync_stop(trade)
-        if st.status.terminal:
+        elif st.avg_price is not None and trade.open_qty == trade.filled_qty > ZERO:
+            trade.avg_entry = st.avg_price
+        if st.status.terminal and not was_terminal and trade.trade_id in self.trades:
             if trade.filled_qty == ZERO:
                 trade.state = TradeState.FAILED
                 await self._close(trade, f"entry {st.status.value}: {st.reason or 'no fill'}")
+                return
+            if trade.open_orders(OrderRole.FLATTEN):
                 return
             self._emit(
                 "trade_opened",
@@ -295,10 +363,40 @@ class ExecutionEngine:
             and stops[0].request.trigger == trade.stop_price
         ):
             return
-        await self._place(
+        new_stop = await self._place(
             trade, OrderKind.STOP_MARKET, OrderRole.STOP, Side.SELL, want, trigger=trade.stop_price
         )
-        for s in stops:  # new stop first, then remove the old ones
+        if trade.trade_id not in self.trades or trade.open_qty <= ZERO:
+            return
+        if new_stop.status is OrderStatus.PENDING_NEW:
+            # Network error: outcome unknown. Keep existing stops until reconciliation resolves.
+            trade.log(self.now(), f"stop {new_stop.request.client_id} pending; keeping old stop(s)")
+            return
+        if not new_stop.open:
+            alive = [s for s in stops if s.open]
+            if not alive:
+                return  # already flattened by _on_exit_failure
+            covered = sum((s.remaining for s in alive), ZERO)
+            if covered < trade.open_qty:
+                self._emit(
+                    "stop_failed",
+                    trade_id=trade.trade_id,
+                    symbol=trade.symbol,
+                    reason=new_stop.reason or "replacement stop rejected while under-protected",
+                )
+                await self.flatten(
+                    trade, f"stop resize {new_stop.status.value}: {new_stop.reason}"
+                )
+            else:
+                # Existing reduce-only stop still covers the full open position: keep it active.
+                self._emit(
+                    "stop_failed",
+                    trade_id=trade.trade_id,
+                    symbol=trade.symbol,
+                    reason=f"new stop rejected ({new_stop.reason}); keeping existing stop",
+                )
+            return
+        for s in stops:  # new stop acknowledged; now remove the old ones
             await self._cancel(s)
 
     async def _place_targets(self, trade: ManagedTrade) -> None:
@@ -350,14 +448,7 @@ class ExecutionEngine:
                 price=str(price),
                 targets_hit=hit,
             )
-            n = self.cfg.move_stop_to_breakeven_after_targets
-            if n and hit >= n and not trade.breakeven and trade.avg_entry is not None:
-                tick = self.instruments[trade.symbol].tick_size
-                be = trade.avg_entry + tick * self.cfg.breakeven_offset_ticks
-                if be > trade.stop_price:
-                    trade.stop_price = be
-                    trade.breakeven = True
-                    trade.log(now, f"stop moved to breakeven {be}")
+            self._maybe_move_breakeven(trade, now)
         if trade.open_qty <= ZERO:
             reason = {
                 OrderRole.STOP: "breakeven stop" if trade.breakeven else "stop",
@@ -365,7 +456,7 @@ class ExecutionEngine:
                 OrderRole.FLATTEN: "flattened",
             }[role]
             await self._close(trade, reason)
-        else:
+        elif role is not OrderRole.FLATTEN and not trade.open_orders(OrderRole.FLATTEN):
             await self._sync_stop(trade)
 
     async def _on_exit_failure(self, trade: ManagedTrade, st: OrderState) -> None:
@@ -436,6 +527,17 @@ class ExecutionEngine:
         trade.closed_ts = self.now()
         trade.log(trade.closed_ts, f"closed: {reason}")
         self.trades.pop(trade.trade_id, None)
+        self._recent_closed[trade.trade_id] = trade
+        if len(self._recent_closed) > 50:
+            self._recent_closed.pop(next(iter(self._recent_closed)))
+        if (
+            trade.state is TradeState.FAILED
+            and self.day is not None
+            and self.day.session_date == self.calendar.session_date(trade.created_ts)
+            and self.day.trades_opened > 0
+        ):
+            self.day.trades_opened -= 1
+            self._save_day()
         self._save(trade)
         self._emit(
             "trade_closed",
@@ -518,6 +620,11 @@ class ExecutionEngine:
         for trade in list(self.trades.values()):
             pos = positions.get(trade.symbol)
             qty = pos.qty if pos else ZERO
+            missing_targets = [
+                st
+                for st in trade.open_orders(OrderRole.TARGET)
+                if st.request.client_id not in open_ids
+            ]
             for st in trade.open_orders():
                 if st.request.client_id not in open_ids:
                     st.status = OrderStatus.CANCELED
@@ -538,13 +645,39 @@ class ExecutionEngine:
                     act(f"{trade.symbol}: position closed while offline")
                     await self._close(trade, "position closed while offline (P&L from exchange)")
                     continue
+                if qty < trade.open_qty and missing_targets:
+                    # Position shrank and target order(s) vanished: mark lowest target(s) filled
+                    # so breakeven triggers and we never re-place an already-hit target below market.
+                    reduction = trade.open_qty - qty
+                    for mt in sorted(
+                        missing_targets, key=lambda o: o.request.price or ZERO
+                    ):
+                        rem = mt.remaining
+                        if reduction <= ZERO or rem <= ZERO:
+                            break
+                        mt.status = OrderStatus.FILLED
+                        mt.cum_filled = mt.request.qty
+                        mt.reason = "assumed filled while offline at reconciliation"
+                        for pt in trade.targets:
+                            if not pt.filled and pt.price == mt.request.price:
+                                pt.filled = True
+                                break
+                        reduction -= rem
+                        act(f"{trade.symbol}: target @ {mt.request.price} assumed filled offline")
+                    self._maybe_move_breakeven(trade, now, "reconcile")
                 if qty != trade.open_qty:
                     act(f"{trade.symbol}: quantity {trade.open_qty} -> {qty} (exchange)")
                     trade.open_qty = qty
                 before = {o.request.client_id for o in trade.open_orders()}
                 await self._sync_stop(trade)
+                if trade.trade_id not in self.trades:
+                    continue
                 targets_qty = sum((o.remaining for o in trade.open_orders(OrderRole.TARGET)), ZERO)
-                if targets_qty != trade.open_qty and any(not t.filled for t in trade.targets):
+                if (
+                    targets_qty != trade.open_qty
+                    and any(not t.filled for t in trade.targets)
+                    and trade.symbol in self.instruments
+                ):
                     await self._place_targets(trade)
                 placed = {o.request.client_id for o in trade.open_orders()} - before
                 if placed:

@@ -21,6 +21,7 @@ Status: written against Binance's published docs but **not yet run against the e
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import hmac
 import json
@@ -259,12 +260,14 @@ class BinanceFuturesBroker(Broker):
                 async with websockets.connect(f"{self.ws}/{key}") as ws:
                     backoff = 1.0
                     await on_reconnect()
-                    keep = asyncio.create_task(self._keepalive())
+                    keep = asyncio.create_task(self._keepalive(ws))
                     try:
                         async for raw in ws:
                             await self._on_stream(json.loads(raw))
                     finally:
                         keep.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await keep
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - any failure: reconnect
@@ -272,10 +275,23 @@ class BinanceFuturesBroker(Broker):
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, 60.0)
 
-    async def _keepalive(self) -> None:
+    async def _keepalive(self, ws: Any) -> None:
+        failures = 0
         while True:
-            await asyncio.sleep(self._keepalive_s)
-            await self._request("PUT", "/fapi/v1/listenKey", signed=False)
+            await asyncio.sleep(self._keepalive_s if failures == 0 else 15.0)
+            try:
+                await self._request("PUT", "/fapi/v1/listenKey", signed=False)
+                failures = 0
+            except BinanceError as exc:
+                log.warning("listenKey keepalive failed (%s); forcing reconnect", exc)
+                await ws.close()
+                return
+            except Exception as exc:  # noqa: BLE001 - retry transient network blips
+                failures += 1
+                log.warning("listenKey keepalive error (%d/3): %s", failures, exc)
+                if failures >= 3:
+                    await ws.close()
+                    return
 
     async def _on_stream(self, msg: dict[str, Any]) -> None:
         event = msg.get("e")

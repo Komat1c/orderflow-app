@@ -68,6 +68,7 @@ class BybitFeed(Feed):
         self.all_instruments: dict[str, Instrument] = {}
         self._on_trade: TradeFn | None = None
         self._buffers: dict[str, list[Trade]] = {}
+        self.extra_symbols: set[str] = set()
 
     @property
     def dynamic(self) -> bool:
@@ -105,19 +106,28 @@ class BybitFeed(Feed):
         for sym in symbols:
             inst = self.all_instruments[sym]
             self._buffers[sym] = []
-            await self.adapter.add_symbols([sym])
-            end = datetime.now(UTC).replace(second=0, microsecond=0)
-            start = end - timedelta(days=self.s.runtime.warmup_days)
             try:
+                await self.adapter.add_symbols([sym])
+                end = datetime.now(UTC).replace(second=0, microsecond=0)
+                start = end - timedelta(days=self.s.runtime.warmup_days)
                 async with self.client() as c:
                     rows = await fetch_klines(c, sym, "1", start, end)
                 for t in klines_to_trades([kline_row_to_binance_layout(r) for r in rows], inst):
                     await self._on_trade(t, False)
-            finally:
-                buffered = self._buffers.pop(sym, [])
-            for t in buffered:
-                if t.ts >= end:
-                    await self._on_trade(t, True)
+                # Keep buffering while draining so newly arriving trades stay strictly ordered.
+                while True:
+                    buf = self._buffers[sym]
+                    if not buf:
+                        del self._buffers[sym]
+                        break
+                    self._buffers[sym] = []
+                    for t in buf:
+                        if t.ts >= end:
+                            await self._on_trade(t, True)
+            except Exception:
+                self._buffers.pop(sym, None)
+                await self.adapter.remove_symbols([sym])
+                raise
             log.info("%s: live (%d warm-up candles)", sym, len(rows))
 
     async def remove_symbols(self, symbols: list[str]) -> None:
@@ -127,7 +137,8 @@ class BybitFeed(Feed):
         self._on_trade = on_trade
         stream = asyncio.create_task(self.adapter.run(self._trade_in, on_book))
         try:
-            await self.add_symbols([s for s in self.pinned if s in self.all_instruments])
+            initial = list(dict.fromkeys([*self.pinned, *sorted(self.extra_symbols)]))
+            await self.add_symbols([s for s in initial if s in self.all_instruments])
             warmed_up()
             await stream
         finally:
@@ -178,10 +189,12 @@ class BinanceFeed(Feed):
                     rows = await fetch_klines(client, sym, start, end)
                     for t in klines_to_trades(rows, self.instruments[sym]):
                         await on_trade(t, False)
-            for t in buffer:  # live trades after the last full kline minute
-                if t.ts >= end:
-                    await on_trade(t, True)
-            buffer.clear()
+            while buffer:  # drain atomically so trades arriving during awaits are never lost
+                batch = list(buffer)
+                buffer.clear()
+                for t in batch:
+                    if t.ts >= end:
+                        await on_trade(t, True)
             live.set()
             warmed_up()
             await stream

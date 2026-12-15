@@ -137,8 +137,13 @@ class BinanceBookSync:
             first_id = update.first_update_id
             if update.final_update_id < last:
                 return  # stale, already covered by snapshot
-            if first_id is None or not (first_id <= last <= update.final_update_id):
-                self._fail(f"first diff U={first_id} u={update.final_update_id} vs snapshot {last}")
+            straddles = first_id is not None and first_id <= last <= update.final_update_id
+            contiguous = update.prev_final_update_id == last
+            if not (straddles or contiguous):
+                self._fail(
+                    f"first diff U={first_id} u={update.final_update_id} "
+                    f"pu={update.prev_final_update_id} vs snapshot {last}"
+                )
                 return
             self._first_applied = True
         elif update.prev_final_update_id != last:

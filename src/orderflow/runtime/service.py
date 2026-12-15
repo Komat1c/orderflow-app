@@ -56,6 +56,7 @@ class Approval:
     signal: TradeSignal
     created: datetime
     expires: datetime
+    atr: Decimal | None = None
 
 
 @dataclass
@@ -153,18 +154,27 @@ class Runtime:
 
     async def start(self) -> None:
         self.instruments = await self.feed.load_instruments()
-        if not self.instruments:
+        store_path = self.data_path(self.s.execution.store_path) or ":memory:"
+        store = StateStore(store_path)
+        all_inst = self.feed_instruments()
+        for t in store.active_trades():
+            if t.symbol not in self.instruments and t.symbol in all_inst:
+                self.instruments[t.symbol] = all_inst[t.symbol]
+                if hasattr(self.feed, "extra_symbols"):
+                    self.feed.extra_symbols.add(t.symbol)
+        can_screen = self.s.screener.enabled and self.feed.dynamic and bool(all_inst)
+        if not self.instruments and not can_screen:
+            store.close()
             raise RuntimeError("no instruments available")
         for sym, inst in list(self.instruments.items()):
             self._register(sym, inst)
         broker = self._broker or await self._make_broker()
-        store_path = self.data_path(self.s.execution.store_path) or ":memory:"
         news_cfg = self.s.news
         news = load_news_calendar(news_cfg, self.config_dir) if news_cfg.calendar_path else []
         self.engine = ExecutionEngine(
             self.s,
             broker,
-            StateStore(store_path),
+            store,
             self.instruments,
             self.cal,
             news,
@@ -267,12 +277,14 @@ class Runtime:
             return
         if self.s.runtime.require_approval:
             now = self.now()
+            sig_atr = view.result.candidate.atr if view.result is not None else None
             a = Approval(
                 uuid.uuid4().hex[:8],
                 sym,
                 signal,
                 now,
                 now + timedelta(seconds=self.s.runtime.approval_timeout_s),
+                atr=sig_atr,
             )
             self.approvals[a.approval_id] = a
             self.emit("approval_needed", {
@@ -308,7 +320,9 @@ class Runtime:
             return False, "approval expired"
         view = self.views[a.symbol]
         price = view.last_price
-        atr = view.result.candidate.atr if view.result is not None else None
+        atr = a.atr if a.atr is not None else (
+            view.result.candidate.atr if view.result is not None else None
+        )
         if price is not None and atr is not None:
             drift = abs(price - a.signal.entry)
             if drift > atr * Decimal(str(self.s.runtime.max_entry_drift_atr)):
@@ -335,14 +349,28 @@ class Runtime:
 
     async def _tick_loop(self) -> None:
         assert self.engine is not None
+        equity_interval = 0.0 if self.paper is not None else min(
+            self.s.execution.reconcile_interval_s, 15.0
+        )
+        last_equity: datetime | None = None
         while True:
             await asyncio.sleep(self.s.runtime.tick_interval_s)
             if self.phase == "running":
-                await self.engine.on_tick()
-            try:
-                self.equity = await self.engine.broker.equity()
-            except Exception as exc:  # noqa: BLE001 - display only
-                log.debug("equity refresh failed: %s", exc)
+                try:
+                    await self.engine.on_tick()
+                except Exception as exc:  # noqa: BLE001 - never crash TaskGroup on transient error
+                    log.warning("on_tick failed: %s", exc)
+            now = self.now()
+            if (
+                last_equity is None
+                or equity_interval <= 0
+                or (now - last_equity).total_seconds() >= equity_interval
+            ):
+                try:
+                    self.equity = await self.engine.broker.equity()
+                    last_equity = now
+                except Exception as exc:  # noqa: BLE001 - display only
+                    log.debug("equity refresh failed: %s", exc)
             self._expire_approvals()
 
     async def _reconcile_loop(self) -> None:
@@ -358,8 +386,8 @@ class Runtime:
         from orderflow.adapters.deribit import DeribitOptionsClient
 
         client = DeribitOptionsClient(self.s.gex, self.s.data.http_timeout_s)
-        wanted = {self.s.gex.symbols[s] for s in self.instruments if s in self.s.gex.symbols}
         while True:
+            wanted = {self.s.gex.symbols[s] for s in self.builders if s in self.s.gex.symbols}
             for cur in sorted(wanted):
                 try:
                     quotes, spot = await client.fetch(cur)
@@ -393,12 +421,22 @@ class Runtime:
         for sym in keep:
             self._wanted_at[sym] = now
         async with self._changing:
-            new = [s for s in shortlist if s not in self.builders and s in self.feed_instruments()]
+            all_inst = self.feed_instruments()
+            ordered = list(dict.fromkeys([*shortlist, *self.pinned, *sorted(keep)]))
+            new = [s for s in ordered if s not in self.builders and s in all_inst]
+            added: list[str] = []
             for sym in new:
-                self._register(sym, self.feed_instruments()[sym])
-            if new:
-                self.emit("universe_added", {"symbols": new})
-                await self.feed.add_symbols(new)
+                self._register(sym, all_inst[sym])
+                try:
+                    await self.feed.add_symbols([sym])
+                except Exception as exc:  # noqa: BLE001 - rollback failed symbol cleanly
+                    log.warning("failed to promote %s: %s", sym, exc)
+                    for d in (self.builders, self.icebergs, self.views, self._wanted_at):
+                        d.pop(sym, None)
+                    continue
+                added.append(sym)
+            if added:
+                self.emit("universe_added", {"symbols": added})
             grace = timedelta(minutes=self.s.screener.drop_after_minutes)
             stale = [
                 s

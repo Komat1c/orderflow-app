@@ -207,9 +207,16 @@ class BybitLinearAdapter(MarketDataAdapter):
         return out
 
     async def _send(self, op: str, topics: list[str]) -> None:
+        ws = self._ws
+        if ws is None:
+            return
         n = self._s.max_topics_per_request
         for i in range(0, len(topics), n):
-            await self._ws.send(json.dumps({"op": op, "args": topics[i : i + n]}))
+            try:
+                await ws.send(json.dumps({"op": op, "args": topics[i : i + n]}))
+            except Exception as exc:  # noqa: BLE001 - reconnect will resubscribe full _symbols
+                log.warning("bybit %s failed (%s); reconnect will resync", op, exc)
+                return
 
     async def add_symbols(self, symbols: list[str]) -> None:
         new = [s.upper() for s in symbols if s.upper() not in self._symbols]

@@ -38,7 +38,7 @@ import httpx
 import websockets
 
 from orderflow.core.config import LIVE_ENV_FLAG, LIVE_ENV_VALUE, Mode, Settings
-from orderflow.core.models import ZERO, Side, ms_to_utc
+from orderflow.core.models import ZERO, Side, Venue, ms_to_utc
 from orderflow.execution.binance_broker import fmt
 from orderflow.execution.broker import Broker
 from orderflow.execution.models import (
@@ -127,6 +127,8 @@ class BybitBroker(Broker):
             self._cfg.testnet_private_ws_url if self._cfg.use_testnet else self._cfg.private_ws_url
         )
         self._settle = settings.screener.quote_coin
+        bybit_syms = settings.symbols_for(Venue.BYBIT_LINEAR)
+        self._probe_symbol = bybit_syms[0] if bybit_syms else f"BTC{self._settle}"
         self._http = client or httpx.AsyncClient(base_url=self.rest, timeout=10.0)
         log.warning("LIVE Bybit broker on %s", "TESTNET" if self._cfg.use_testnet else "PRODUCTION")
 
@@ -158,7 +160,14 @@ class BybitBroker(Broker):
         res = await self._request(
             "GET", "/v5/position/list", {"category": "linear", "settleCoin": self._settle}
         )
-        if any(int(p.get("positionIdx", 0)) in (1, 2) for p in res.get("list", [])):
+        rows = res.get("list", [])
+        if not rows:
+            # Bybit omits zero-size positions for settleCoin queries; probe one concrete symbol.
+            res = await self._request(
+                "GET", "/v5/position/list", {"category": "linear", "symbol": self._probe_symbol}
+            )
+            rows = res.get("list", [])
+        if any(int(p.get("positionIdx", 0)) in (1, 2) for p in rows):
             raise RuntimeError("Bybit account is in hedge mode; switch USDT perps to one-way mode")
 
     # ---- broker interface --------------------------------------------------------------

@@ -39,6 +39,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from orderflow.core.models import Venue
+
 if TYPE_CHECKING:
     from orderflow.runtime.service import Runtime
 
@@ -69,7 +71,11 @@ def status_view(rt: Runtime) -> dict[str, Any]:
     return {
         "phase": rt.phase,
         "mode": rt.s.app.mode.value,
-        "testnet": rt.s.execution.binance.use_testnet,
+        "testnet": (
+            rt.s.execution.bybit.use_testnet
+            if rt.venue is Venue.BYBIT_LINEAR
+            else rt.s.execution.binance.use_testnet
+        ),
         "feed": rt.s.runtime.feed.value,
         "require_approval": rt.s.runtime.require_approval,
         "now": rt.now(),
@@ -193,7 +199,9 @@ class Api:
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
-            status, ctype, body = await self._dispatch(reader)
+            status, ctype, body = await asyncio.wait_for(self._dispatch(reader), timeout=10.0)
+        except TimeoutError:
+            status, ctype, body = 408, "application/json", dumps({"error": "request timeout"})
         except Exception:
             log.exception("API error")
             status, ctype, body = 500, "application/json", dumps({"error": "internal error"})
@@ -211,9 +219,10 @@ class Api:
 
     async def _dispatch(self, reader: asyncio.StreamReader) -> tuple[int, str, bytes]:
         request_line = (await reader.readline()).decode("latin-1").strip()
-        if not request_line:
+        req_parts = request_line.split(" ")
+        if len(req_parts) < 2:
             return 400, "text/plain", b"bad request"
-        method, target, *_ = request_line.split(" ")
+        method, target = req_parts[0], req_parts[1]
         headers: dict[str, str] = {}
         while True:
             line = (await reader.readline()).decode("latin-1")
@@ -221,7 +230,12 @@ class Api:
                 break
             k, _, v = line.partition(":")
             headers[k.strip().lower()] = v.strip()
-        length = int(headers.get("content-length", "0") or 0)
+        try:
+            length = int(headers.get("content-length", "0") or 0)
+        except ValueError:
+            return 400, "application/json", dumps({"error": "invalid content-length"})
+        if length < 0:
+            return 400, "application/json", dumps({"error": "invalid content-length"})
         if length > MAX_BODY:
             return 413, "text/plain", b"too large"
         raw = await reader.readexactly(length) if length else b""
@@ -235,7 +249,16 @@ class Api:
         if not hmac.compare_digest(auth, f"Bearer {self.token}"):
             return 401, "application/json", dumps({"error": "missing or wrong token"})
         query = parse_qs(url.query)
-        payload = json.loads(raw) if raw else {}
+        if raw:
+            try:
+                parsed = json.loads(raw)
+            except json.JSONDecodeError:
+                return 400, "application/json", dumps({"error": "invalid JSON"})
+            if not isinstance(parsed, dict):
+                return 400, "application/json", dumps({"error": "JSON body must be an object"})
+            payload = parsed
+        else:
+            payload = {}
         return await self._route(method, path, query, payload)
 
     async def _route(
@@ -259,7 +282,10 @@ class Api:
                 view = symbol_view(rt, parts[1].upper())
                 return ok(view) if view else bad("unknown symbol", 404)
             if parts == ["trades"]:
-                days = int(query.get("days", ["7"])[0])
+                try:
+                    days = int(query.get("days", ["7"])[0])
+                except ValueError:
+                    return bad("days must be an integer")
                 return ok(trades_view(rt, max(1, min(days, 365))))
             if parts == ["events"]:
                 return ok(events_view(rt))
@@ -305,6 +331,7 @@ _REASONS = {
     401: "Unauthorized",
     404: "Not Found",
     405: "Method Not Allowed",
+    408: "Request Timeout",
     409: "Conflict",
     413: "Payload Too Large",
     500: "Internal Server Error",

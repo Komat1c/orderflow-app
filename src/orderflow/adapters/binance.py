@@ -150,7 +150,8 @@ class BinanceUSDMAdapter(MarketDataAdapter):
             snap.final_update_id,
             state.value,
         )
-        await on_book(snap)
+        if state is SyncState.LIVE:
+            await on_book(snap)
 
     async def run(self, on_trade: TradeHandler, on_book: BookHandler) -> None:
         async with httpx.AsyncClient(
