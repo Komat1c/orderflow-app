@@ -27,9 +27,11 @@ from typing import Any
 
 from orderflow.core.config import Feed as FeedKind
 from orderflow.core.config import Mode, Settings, parse_interval
-from orderflow.core.models import BookUpdate, Instrument, Trade
+from orderflow.core.models import BookUpdate, Instrument, Trade, Venue
 from orderflow.core.sessions import SessionCalendar
+from orderflow.execution.binance_broker import BinanceFuturesBroker
 from orderflow.execution.broker import Broker
+from orderflow.execution.bybit_broker import BybitBroker
 from orderflow.execution.engine import ExecutionEngine
 from orderflow.execution.paper import PaperBroker
 from orderflow.execution.risk import load_news_calendar
@@ -38,8 +40,9 @@ from orderflow.modules.absorption import IcebergDetector
 from orderflow.modules.gex import GexResult, compute_gex
 from orderflow.modules.scoring import TradeSignal, log_decision, score_setup
 from orderflow.pipeline.replay import HistoryBuilder, ScanResult, scan_and_analyze
-from orderflow.runtime.feeds import BinanceFeed, Feed, SyntheticFeed
+from orderflow.runtime.feeds import BinanceFeed, BybitFeed, Feed, SyntheticFeed
 from orderflow.runtime.notifier import TelegramNotifier
+from orderflow.runtime.screener import ScreenResult, screen
 
 log = logging.getLogger("orderflow.runtime")
 REFUSAL_REPEAT = timedelta(minutes=30)
@@ -90,11 +93,11 @@ class Runtime:
         self.data_dir = data_dir
         self.config_dir = config_dir
         self.cal = SessionCalendar.from_settings(settings.session)
-        self.feed: Feed = feed or (
-            SyntheticFeed(settings, offline_instruments)
-            if settings.runtime.feed is FeedKind.SYNTHETIC
-            else BinanceFeed(settings, offline_instruments)
-        )
+        self.venue = settings.runtime.venue
+        self.feed: Feed = feed or self._make_feed(offline_instruments)
+        self.universe = ScreenResult()
+        self._wanted_at: dict[str, datetime] = {}  # last time each deep symbol was wanted
+        self._changing = asyncio.Lock()
         self._broker = broker
         self.events: deque[RuntimeEvent] = deque(maxlen=settings.runtime.events_kept)
         self.notifier = TelegramNotifier(settings.alerts)
@@ -116,6 +119,23 @@ class Runtime:
 
     # ------------------------------------------------------------------ helpers
 
+    def _make_feed(self, offline: dict[str, Instrument]) -> Feed:
+        if self.s.runtime.feed is FeedKind.SYNTHETIC:
+            return SyntheticFeed(self.s, offline)
+        if self.venue is Venue.BYBIT_LINEAR:
+            return BybitFeed(self.s, offline)
+        return BinanceFeed(self.s, offline)
+
+    @property
+    def pinned(self) -> list[str]:
+        return self.s.symbols_for(self.venue)
+
+    def _register(self, sym: str, inst: Instrument) -> None:
+        self.instruments[sym] = inst  # same dict as the engine and paper broker use
+        self.builders[sym] = HistoryBuilder(inst, self.s, self.cal)
+        self.icebergs[sym] = IcebergDetector(inst.key, self.s.iceberg)
+        self.views[sym] = SymbolView(sym)
+
     def now(self) -> datetime:
         return self.feed.clock()
 
@@ -135,10 +155,8 @@ class Runtime:
         self.instruments = await self.feed.load_instruments()
         if not self.instruments:
             raise RuntimeError("no instruments available")
-        for sym, inst in self.instruments.items():
-            self.builders[sym] = HistoryBuilder(inst, self.s, self.cal)
-            self.icebergs[sym] = IcebergDetector(inst.key, self.s.iceberg)
-            self.views[sym] = SymbolView(sym)
+        for sym, inst in list(self.instruments.items()):
+            self._register(sym, inst)
         broker = self._broker or await self._make_broker()
         store_path = self.data_path(self.s.execution.store_path) or ":memory:"
         news_cfg = self.s.news
@@ -162,9 +180,11 @@ class Runtime:
 
     async def _make_broker(self) -> Broker:
         if self.s.app.mode is Mode.LIVE:
-            from orderflow.execution.binance_broker import BinanceFuturesBroker
-
-            live = BinanceFuturesBroker(self.s)
+            live: BinanceFuturesBroker | BybitBroker
+            if self.venue is Venue.BYBIT_LINEAR:
+                live = BybitBroker(self.s)
+            else:
+                live = BinanceFuturesBroker(self.s)
             await live.check_account()
             return live
         self.paper = PaperBroker(
@@ -348,6 +368,53 @@ class Runtime:
                     log.warning("GEX %s failed: %s", cur, exc)
             await asyncio.sleep(self.s.gex.refresh_minutes * 60)
 
+    async def _universe_loop(self) -> None:
+        """Stage 1 screen of the whole market, then promote / retire deep-analysis symbols."""
+        assert isinstance(self.feed, BybitFeed)
+        while self.phase != "running":
+            await asyncio.sleep(5)
+        while True:
+            try:
+                async with self.feed.client() as client:
+                    self.universe = await screen(
+                        client, self.feed.all_instruments, self.s, self.cal, self.now()
+                    )
+                await self._apply_shortlist(self.universe.shortlist)
+            except Exception as exc:  # noqa: BLE001 - screening is best effort
+                log.warning("universe screen failed: %s", exc)
+            await asyncio.sleep(self.s.screener.refresh_minutes * 60)
+
+    async def _apply_shortlist(self, shortlist: list[str]) -> None:
+        assert self.engine is not None
+        now = self.now()
+        keep = set(self.pinned) | set(shortlist)
+        keep |= {t.symbol for t in self.engine.trades.values()}
+        keep |= {a.symbol for a in self.approvals.values()}
+        for sym in keep:
+            self._wanted_at[sym] = now
+        async with self._changing:
+            new = [s for s in shortlist if s not in self.builders and s in self.feed_instruments()]
+            for sym in new:
+                self._register(sym, self.feed_instruments()[sym])
+            if new:
+                self.emit("universe_added", {"symbols": new})
+                await self.feed.add_symbols(new)
+            grace = timedelta(minutes=self.s.screener.drop_after_minutes)
+            stale = [
+                s
+                for s in list(self.builders)
+                if s not in keep and now - self._wanted_at.get(s, now) >= grace
+            ]
+            if stale:
+                await self.feed.remove_symbols(stale)
+                for sym in stale:
+                    for d in (self.builders, self.icebergs, self.views, self._wanted_at):
+                        d.pop(sym, None)
+                self.emit("universe_removed", {"symbols": stale})
+
+    def feed_instruments(self) -> dict[str, Instrument]:
+        return getattr(self.feed, "all_instruments", self.instruments)
+
     async def _feed_loop(self) -> None:
         backoff = 5.0
         while True:
@@ -369,13 +436,13 @@ class Runtime:
             tg.create_task(self._tick_loop())
             tg.create_task(self._reconcile_loop())
             tg.create_task(self.notifier.run())
-            if self.s.gex.enabled and isinstance(self.feed, BinanceFeed):
+            if self.s.gex.enabled and isinstance(self.feed, BinanceFeed | BybitFeed):
                 tg.create_task(self._gex_loop())
+            if self.s.screener.enabled and self.feed.dynamic:
+                tg.create_task(self._universe_loop())
             if self.s.app.mode is Mode.LIVE and self.engine is not None:
-                from orderflow.execution.binance_broker import BinanceFuturesBroker
-
                 broker = self.engine.broker
-                if isinstance(broker, BinanceFuturesBroker):
+                if isinstance(broker, BinanceFuturesBroker | BybitBroker):
                     tg.create_task(broker.run_user_stream(self.engine.reconcile))
             if serve_api:
                 from orderflow.runtime.api import serve

@@ -39,6 +39,100 @@ class Feed(ABC):
     def clock(self) -> datetime:
         return datetime.now(UTC)
 
+    @property
+    def dynamic(self) -> bool:
+        """True if symbols can be added and removed while running (whole-market scan)."""
+        return False
+
+    async def add_symbols(self, symbols: list[str]) -> None:
+        raise NotImplementedError(f"{type(self).__name__} has a fixed symbol list")
+
+    async def remove_symbols(self, symbols: list[str]) -> None:
+        raise NotImplementedError(f"{type(self).__name__} has a fixed symbol list")
+
+
+class BybitFeed(Feed):
+    """Bybit linear perpetuals. Symbols can join and leave while connected: each new one
+    is warmed up from 1m candles while its live trades are buffered, then switched live."""
+
+    has_l2 = True
+
+    def __init__(self, settings: Settings, offline: dict[str, Instrument]) -> None:
+        from orderflow.adapters.bybit import BybitLinearAdapter
+
+        self.s = settings
+        self.pinned = settings.symbols_for(Venue.BYBIT_LINEAR)
+        self.adapter = BybitLinearAdapter(settings.data.bybit_linear, settings.data.reconnect, [])
+        self.books = self.adapter.books
+        self._offline = offline
+        self.all_instruments: dict[str, Instrument] = {}
+        self._on_trade: TradeFn | None = None
+        self._buffers: dict[str, list[Trade]] = {}
+
+    @property
+    def dynamic(self) -> bool:
+        return True
+
+    def client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            base_url=self.s.data.bybit_linear.rest_base_url, timeout=self.s.data.http_timeout_s
+        )
+
+    async def load_instruments(self) -> dict[str, Instrument]:
+        from orderflow.adapters.bybit import fetch_all_instruments
+
+        try:
+            async with self.client() as c:
+                found = await fetch_all_instruments(c, self.s.screener.quote_coin)
+            self.all_instruments = {i.symbol: i for i in found}
+        except (httpx.HTTPError, ValueError) as exc:
+            log.warning("Bybit instruments failed (%s); using offline metadata", exc)
+            self.all_instruments = dict(self._offline)
+        return {s: self.all_instruments[s] for s in self.pinned if s in self.all_instruments}
+
+    async def _trade_in(self, t: Trade) -> None:
+        sym = t.instrument_key.split(":", 1)[1]
+        buf = self._buffers.get(sym)
+        if buf is not None:
+            buf.append(t)
+        elif self._on_trade is not None and sym in self.adapter.symbols:
+            await self._on_trade(t, True)
+
+    async def add_symbols(self, symbols: list[str]) -> None:
+        from orderflow.adapters.bybit import fetch_klines, kline_row_to_binance_layout
+
+        assert self._on_trade is not None
+        for sym in symbols:
+            inst = self.all_instruments[sym]
+            self._buffers[sym] = []
+            await self.adapter.add_symbols([sym])
+            end = datetime.now(UTC).replace(second=0, microsecond=0)
+            start = end - timedelta(days=self.s.runtime.warmup_days)
+            try:
+                async with self.client() as c:
+                    rows = await fetch_klines(c, sym, "1", start, end)
+                for t in klines_to_trades([kline_row_to_binance_layout(r) for r in rows], inst):
+                    await self._on_trade(t, False)
+            finally:
+                buffered = self._buffers.pop(sym, [])
+            for t in buffered:
+                if t.ts >= end:
+                    await self._on_trade(t, True)
+            log.info("%s: live (%d warm-up candles)", sym, len(rows))
+
+    async def remove_symbols(self, symbols: list[str]) -> None:
+        await self.adapter.remove_symbols(symbols)
+
+    async def run(self, on_trade: TradeFn, on_book: BookFn, warmed_up: Callable[[], None]) -> None:
+        self._on_trade = on_trade
+        stream = asyncio.create_task(self.adapter.run(self._trade_in, on_book))
+        try:
+            await self.add_symbols([s for s in self.pinned if s in self.all_instruments])
+            warmed_up()
+            await stream
+        finally:
+            stream.cancel()
+
 
 class BinanceFeed(Feed):
     has_l2 = True
@@ -106,7 +200,7 @@ class SyntheticFeed(Feed):
 
     def __init__(self, settings: Settings, offline: dict[str, Instrument]) -> None:
         self.s = settings
-        self.symbols = [s for s in settings.symbols_for(Venue.BINANCE_USDM) if s in offline]
+        self.symbols = [s for s in settings.symbols_for(settings.runtime.venue) if s in offline]
         self.instruments = {s: offline[s] for s in self.symbols}
         self.books = {}
         self.cal = SessionCalendar.from_settings(settings.session)

@@ -104,6 +104,8 @@ class BybitSettings(_Strict):
     ws_url: str
     orderbook_depth: PositiveInt
     ping_interval_s: Positive
+    rest_base_url: str
+    max_topics_per_request: PositiveInt
 
 
 class ReconnectSettings(_Strict):
@@ -557,6 +559,25 @@ class BinanceTradingSettings(_Strict):
         return key, secret
 
 
+class BybitTradingSettings(_Strict):
+    use_testnet: bool
+    rest_base_url: str
+    testnet_rest_base_url: str
+    private_ws_url: str
+    testnet_private_ws_url: str
+    api_key_env: str
+    api_secret_env: str
+    recv_window_ms: PositiveInt
+    ping_interval_s: Positive
+    trigger_by: Annotated[str, Field(pattern=r"^(MarkPrice|LastPrice|IndexPrice)$")]
+
+    def credentials(self) -> tuple[str, str]:
+        key, secret = os.environ.get(self.api_key_env), os.environ.get(self.api_secret_env)
+        if not key or not secret:
+            raise RuntimeError(f"set {self.api_key_env} and {self.api_secret_env}")
+        return key, secret
+
+
 class ExecutionSettings(_Strict):
     client_id_prefix: Annotated[str, Field(pattern=r"^[A-Za-z0-9]{1,6}$")]
     entry_timeout_s: Positive
@@ -572,6 +593,7 @@ class ExecutionSettings(_Strict):
     store_path: str
     paper: PaperSettings
     binance: BinanceTradingSettings
+    bybit: BybitTradingSettings
 
 
 class NewsSettings(_Strict):
@@ -585,7 +607,20 @@ class Feed(str, Enum):
     SYNTHETIC = "synthetic"  # offline demo: generated trades, no network
 
 
+class ScreenerSettings(_Strict):
+    enabled: bool
+    refresh_minutes: PositiveInt
+    min_turnover_24h: Annotated[float, Field(ge=0)]
+    max_symbols_screened: PositiveInt
+    deep_slots: Annotated[int, Field(ge=0, le=30)]
+    shortlist_max_distance_atr: Positive
+    drop_after_minutes: Annotated[int, Field(ge=0)]
+    request_concurrency: Annotated[int, Field(ge=1, le=20)]
+    quote_coin: str
+
+
 class RuntimeSettings(_Strict):
+    venue: Venue
     feed: Feed
     api_host: str
     api_port: Annotated[int, Field(ge=1024, le=65535)]
@@ -631,6 +666,7 @@ class Settings(_Strict):
     execution: ExecutionSettings
     news: NewsSettings
     runtime: RuntimeSettings
+    screener: ScreenerSettings
     alerts: AlertSettings
 
     @model_validator(mode="after")

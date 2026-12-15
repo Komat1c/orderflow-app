@@ -5,3 +5,7 @@ binance_usdm:
   BTCUSDT: {tick_size: "0.1", lot_size: "0.001", min_notional: "100"}
   ETHUSDT: {tick_size: "0.01", lot_size: "0.001", min_notional: "20"}
   SOLUSDT: {tick_size: "0.01", lot_size: "1", min_notional: "5"}
+bybit_linear:
+  BTCUSDT: {tick_size: "0.1", lot_size: "0.001", min_notional: "5"}
+  ETHUSDT: {tick_size: "0.01", lot_size: "0.01", min_notional: "5"}
+  SOLUSDT: {tick_size: "0.01", lot_size: "0.1", min_notional: "5"}

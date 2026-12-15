@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Orderflow" parent="@android:style/Theme.Material.Light.DarkActionBar">
+    <!-- No action bar: the dashboard is full-screen; app actions live in its Control tab. -->
+    <style name="Theme.Orderflow" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:colorPrimary">#2B59C3</item>
         <item name="android:colorPrimaryDark">#1E3F8A</item>
         <item name="android:colorAccent">#2B59C3</item>

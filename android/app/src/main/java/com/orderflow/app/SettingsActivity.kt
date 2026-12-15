@@ -8,6 +8,8 @@ import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
@@ -27,6 +29,11 @@ class SettingsActivity : Activity() {
     private lateinit var testnet: Switch
     private lateinit var approval: Switch
     private lateinit var demo: Switch
+    private lateinit var bybit: RadioButton
+    private lateinit var binance: RadioButton
+    private lateinit var scanAll: Switch
+    private lateinit var bybitKey: EditText
+    private lateinit var bybitSecret: EditText
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -49,10 +56,20 @@ class SettingsActivity : Activity() {
             this.text = text; isChecked = on; textSize = 15f; setPadding(0, 16, 0, 16); col.addView(this)
         }
 
+        label("Exchange (market data and orders)")
+        val group = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        binance = RadioButton(this).apply { text = "Binance"; id = View.generateViewId() }
+        bybit = RadioButton(this).apply { text = "Bybit"; id = View.generateViewId() }
+        group.addView(binance)
+        group.addView(bybit)
+        group.check(if (Prefs.isBybit(this)) bybit.id else binance.id)
+        col.addView(group)
+        scanAll = switch("Bybit: scan ALL USDT perpetuals (best 6 analysed live)", Prefs.flag(this, "scan_all", true))
+
         label("Trading mode")
         demo = switch("Demo data (offline, synthetic market)", Prefs.flag(this, "demo", false))
         live = switch("LIVE trading (real orders)", Prefs.isLive(this))
-        testnet = switch("Use Binance TESTNET for live orders", Prefs.flag(this, "testnet", true))
+        testnet = switch("Use the exchange TESTNET for live orders", Prefs.flag(this, "testnet", true))
         approval = switch("Ask me before every trade", Prefs.flag(this, "approval", false))
         label("Paper mode uses live prices and simulated fills. Live mode places real orders " +
               "(on the testnet unless you turn it off).", small = true)
@@ -63,11 +80,16 @@ class SettingsActivity : Activity() {
         label("Only needed for live mode. Enable futures trading on the key, never withdrawals, " +
               "and restrict it to your IP if you can.", small = true)
 
+        label("Bybit API (USDT perpetuals, one-way mode)")
+        bybitKey = field("API key", Prefs.get(this, "bybit_key"))
+        bybitSecret = field("API secret", Prefs.get(this, "bybit_secret"), secretField = true)
+        label("Unified trading account. Contract trading permission only, no withdrawals.", small = true)
+
         label("Telegram alerts")
         tgToken = field("Bot token (from @BotFather)", Prefs.get(this, "telegram_token"), secretField = true)
         tgChat = field("Chat id", Prefs.get(this, "telegram_chat"))
 
-        label("Symbols (Binance USD-M perpetuals)")
+        label("Pinned symbols (always analysed live)")
         symbols = field("BTCUSDT,ETHUSDT,SOLUSDT", Prefs.get(this, "symbols", "BTCUSDT,ETHUSDT,SOLUSDT"))
 
         col.addView(Button(this).apply {
@@ -85,13 +107,18 @@ class SettingsActivity : Activity() {
 
     private fun save() {
         val wantsLive = live.isChecked && !demo.isChecked
-        if (wantsLive && (key.text.isBlank() || secret.text.isBlank())) {
-            Toast.makeText(this, "Live mode needs a Binance API key and secret", Toast.LENGTH_LONG).show()
+        val onBybit = bybit.isChecked
+        val missingKeys = if (onBybit) bybitKey.text.isBlank() || bybitSecret.text.isBlank()
+                          else key.text.isBlank() || secret.text.isBlank()
+        if (wantsLive && missingKeys) {
+            val name = if (onBybit) "Bybit" else "Binance"
+            Toast.makeText(this, "Live mode needs a $name API key and secret", Toast.LENGTH_LONG).show()
             return
         }
         if (wantsLive && !Prefs.isLive(this)) {
             val confirm = EditText(this).apply { hint = "Type LIVE" }
-            val where = if (testnet.isChecked) "the Binance TESTNET" else "your REAL Binance account"
+            val name = if (bybit.isChecked) "Bybit" else "Binance"
+            val where = if (testnet.isChecked) "the $name TESTNET" else "your REAL $name account"
             AlertDialog.Builder(this)
                 .setTitle("Enable live trading?")
                 .setMessage("The bot will place orders on $where by itself. Type LIVE to confirm.")
@@ -113,6 +140,10 @@ class SettingsActivity : Activity() {
             "testnet" to testnet.isChecked,
             "approval" to approval.isChecked,
             "demo" to demo.isChecked,
+            "venue" to if (bybit.isChecked) "bybit_linear" else "binance_usdm",
+            "scan_all" to scanAll.isChecked,
+            "bybit_key" to bybitKey.text.toString(),
+            "bybit_secret" to bybitSecret.text.toString(),
             "binance_key" to key.text.toString(),
             "binance_secret" to secret.text.toString(),
             "telegram_token" to tgToken.text.toString(),

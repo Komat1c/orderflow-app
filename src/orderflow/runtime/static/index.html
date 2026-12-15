@@ -58,7 +58,15 @@
       <p><b>Blocked symbols</b>: a position the bot did not open was found. Check it on the exchange, then unblock.</p>
       <div id="blocked"></div>
     </div>
-    <div class="card"><p id="settingsinfo" class="small"></p></div>
+    <div class="card"><p id="settingsinfo" class="small"></p>
+      <div class="row gap" id="appactions" hidden>
+        <button data-app="openSettings">Settings</button>
+        <button data-app="restartBot">Restart bot</button>
+        <button data-app="stopBot">Stop bot</button>
+      </div>
+    </div>
+    <h2>Universe <small class="muted">(closest to a 3D/7D low)</small></h2>
+    <div id="universe" class="list small"></div>
     <h2>Events</h2>
     <div id="events" class="list small"></div>
   </section>

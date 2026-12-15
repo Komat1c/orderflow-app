@@ -41,6 +41,7 @@ object Prefs {
     }
 
     fun isLive(ctx: Context) = get(ctx, "mode", "paper") == "live"
+    fun isBybit(ctx: Context) = get(ctx, "venue", "binance_usdm") == "bybit_linear"
 
     fun symbols(ctx: Context): List<String> =
         get(ctx, "symbols", "BTCUSDT,ETHUSDT,SOLUSDT").split(",")
@@ -51,6 +52,8 @@ object Prefs {
         val out = mutableMapOf("ORDERFLOW_API_TOKEN" to token(ctx))
         get(ctx, "binance_key").takeIf { it.isNotEmpty() }?.let { out["BINANCE_API_KEY"] = it }
         get(ctx, "binance_secret").takeIf { it.isNotEmpty() }?.let { out["BINANCE_API_SECRET"] = it }
+        get(ctx, "bybit_key").takeIf { it.isNotEmpty() }?.let { out["BYBIT_API_KEY"] = it }
+        get(ctx, "bybit_secret").takeIf { it.isNotEmpty() }?.let { out["BYBIT_API_SECRET"] = it }
         get(ctx, "telegram_token").takeIf { it.isNotEmpty() }?.let { out["TELEGRAM_BOT_TOKEN"] = it }
         get(ctx, "telegram_chat").takeIf { it.isNotEmpty() }?.let { out["TELEGRAM_CHAT_ID"] = it }
         if (isLive(ctx)) out["ORDERFLOW_ALLOW_LIVE"] = "yes"
@@ -75,17 +78,22 @@ object Prefs {
     /** The user's choices, layered over settings.yaml by the engine. */
     fun writeOverrides(ctx: Context) {
         val symbols = symbols(ctx).joinToString(", ")
+        val venue = if (isBybit(ctx)) "bybit_linear" else "binance_usdm"
+        val other = if (isBybit(ctx)) "binance_usdm" else "bybit_linear"
+        val testnet = flag(ctx, "testnet", true)
         val yaml = buildString {
             appendLine("# Written by the app's settings screen. Edits here are overwritten.")
             appendLine("app: {mode: ${if (isLive(ctx)) "live" else "paper"}}")
-            appendLine("execution: {binance: {use_testnet: ${flag(ctx, "testnet", true)}}}")
+            appendLine("execution: {binance: {use_testnet: $testnet}, bybit: {use_testnet: $testnet}}")
             appendLine("runtime:")
+            appendLine("  venue: $venue")
             appendLine("  require_approval: ${flag(ctx, "approval", false)}")
             appendLine("  feed: ${if (flag(ctx, "demo", false)) "synthetic" else "binance"}")
             appendLine("  api_port: $API_PORT")
+            appendLine("screener: {enabled: ${flag(ctx, "scan_all", true)}}")
             appendLine("universe:")
-            appendLine("  - {venue: binance_usdm, symbols: [$symbols]}")
-            appendLine("  - {venue: bybit_linear, symbols: []}")
+            appendLine("  - {venue: $venue, symbols: [$symbols]}")
+            appendLine("  - {venue: $other, symbols: []}")
         }
         configDir(ctx).mkdirs()
         overridesFile(ctx).writeText(yaml)

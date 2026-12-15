@@ -27,13 +27,15 @@ from orderflow.runtime.service import Runtime
 log = logging.getLogger("orderflow.runtime")
 
 
-def load_offline_instruments(path: Path) -> dict[str, Instrument]:
+def load_offline_instruments(
+    path: Path, venue: Venue = Venue.BINANCE_USDM
+) -> dict[str, Instrument]:
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     out = {}
-    for sym, meta in (raw.get(Venue.BINANCE_USDM.value) or {}).items():
+    for sym, meta in (raw.get(venue.value) or {}).items():
         out[sym] = Instrument(
             sym,
-            Venue.BINANCE_USDM,
+            venue,
             AssetClass.CRYPTO_PERP,
             Decimal(meta["tick_size"]),
             Decimal(meta["lot_size"]),
@@ -62,7 +64,9 @@ def build_runtime(
     configure_logging(settings.app.log_level, settings.app.log_json)
     data_dir.mkdir(parents=True, exist_ok=True)
     project_root = config.resolve().parent.parent
-    offline = load_offline_instruments(config.resolve().parent / "instruments.yaml")
+    offline = load_offline_instruments(
+        config.resolve().parent / "instruments.yaml", settings.runtime.venue
+    )
     return Runtime(settings, data_dir, project_root, offline)
 
 

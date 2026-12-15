@@ -1,0 +1,318 @@
+"""Live broker for Bybit USDT perpetuals (v5 API; testnet by default).
+
+REST (signed: ``X-BAPI-SIGN = HMAC_SHA256(secret, timestamp + apiKey + recvWindow + payload)``
+where payload is the query string for GET and the raw JSON body for POST):
+* ``POST /v5/order/create``  market / limit orders, and stops as *conditional* market
+  orders: ``triggerPrice`` + ``triggerDirection`` (2 = trigger when price falls, for a
+  long's stop) + ``triggerBy`` (mark price by default), ``reduceOnly=true``.
+* ``POST /v5/order/cancel``, ``GET /v5/order/realtime`` (open orders, including
+  untriggered conditional ones), ``GET /v5/position/list``, ``GET /v5/account/wallet-balance``.
+* Orders carry our id as ``orderLinkId`` and ``positionIdx=0`` (one-way mode).
+
+Unlike Binance, a triggered Bybit stop keeps its ``orderLinkId``, so stop fills are
+attributed exactly.
+
+Private stream (``/v5/private``): ``auth`` with ``HMAC(secret, "GET/realtime" + expires)``,
+then topics ``order`` (status changes) and ``execution`` (each fill, with price and fee).
+Fees are taken from ``execution`` only, so they are never counted twice.
+
+Status: written against Bybit's published v5 docs, tested against a mocked exchange,
+**not yet run against Bybit**. Run it on the testnet first.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import logging
+import os
+import time
+from collections.abc import Awaitable, Callable
+from decimal import Decimal
+from typing import Any
+from urllib.parse import urlencode
+
+import httpx
+import websockets
+
+from orderflow.core.config import LIVE_ENV_FLAG, LIVE_ENV_VALUE, Mode, Settings
+from orderflow.core.models import ZERO, Side, ms_to_utc
+from orderflow.execution.binance_broker import fmt
+from orderflow.execution.broker import Broker
+from orderflow.execution.models import (
+    BrokerOrder,
+    BrokerPosition,
+    OrderKind,
+    OrderRequest,
+    OrderStatus,
+    OrderUpdate,
+)
+
+log = logging.getLogger(__name__)
+
+_STATUS = {
+    "New": OrderStatus.NEW,
+    "Untriggered": OrderStatus.NEW,
+    "Triggered": OrderStatus.NEW,
+    "PartiallyFilled": OrderStatus.PARTIALLY_FILLED,
+    "Filled": OrderStatus.FILLED,
+    "Cancelled": OrderStatus.CANCELED,
+    "PartiallyFilledCanceled": OrderStatus.CANCELED,
+    "Deactivated": OrderStatus.CANCELED,
+    "Rejected": OrderStatus.REJECTED,
+}
+_ORDER_GONE = {110001, 110008, 110010}  # not exists / already filled / already cancelled
+
+
+class BybitError(Exception):
+    def __init__(self, code: int, msg: str) -> None:
+        super().__init__(f"retCode {code}: {msg}")
+        self.code = code
+        self.msg = msg
+
+
+def sign(secret: str, payload: str) -> str:
+    return hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
+
+
+def parse_order_message(o: dict[str, Any]) -> OrderUpdate | None:
+    """``order`` topic item -> status update (no fill price or fee: see ``execution``)."""
+    cid = o.get("orderLinkId") or ""
+    status = _STATUS.get(o.get("orderStatus", ""))
+    if not cid or status is None:
+        return None
+    avg = Decimal(str(o.get("avgPrice") or "0"))
+    return OrderUpdate(
+        client_id=cid, symbol=o["symbol"], status=status,
+        cum_filled=Decimal(str(o.get("cumExecQty") or "0")),
+        avg_price=avg if avg > ZERO else None,
+        ts=ms_to_utc(int(o.get("updatedTime") or time.time() * 1000)),
+        reason=o.get("rejectReason") if status is OrderStatus.REJECTED else None,
+    )  # fmt: skip
+
+
+def parse_execution(e: dict[str, Any]) -> OrderUpdate | None:
+    """``execution`` topic item (one fill) -> update with fill price and fee."""
+    cid = e.get("orderLinkId") or ""
+    if not cid or e.get("execType", "Trade") != "Trade":
+        return None
+    qty = Decimal(str(e["execQty"]))
+    leaves = Decimal(str(e.get("leavesQty") or "0"))
+    order_qty = Decimal(str(e.get("orderQty") or qty))
+    return OrderUpdate(
+        client_id=cid, symbol=e["symbol"],
+        status=OrderStatus.FILLED if leaves == ZERO else OrderStatus.PARTIALLY_FILLED,
+        cum_filled=order_qty - leaves, avg_price=None,
+        last_fill_qty=qty, last_fill_price=Decimal(str(e["execPrice"])),
+        fee=Decimal(str(e.get("execFee") or "0")),
+        ts=ms_to_utc(int(e.get("execTime") or time.time() * 1000)),
+    )  # fmt: skip
+
+
+class BybitBroker(Broker):
+    def __init__(self, settings: Settings, client: httpx.AsyncClient | None = None) -> None:
+        super().__init__()
+        if settings.app.mode is not Mode.LIVE:
+            raise RuntimeError("BybitBroker requires app.mode = live")
+        if os.environ.get(LIVE_ENV_FLAG) != LIVE_ENV_VALUE:
+            raise RuntimeError(f"live trading needs {LIVE_ENV_FLAG}={LIVE_ENV_VALUE}")
+        self._cfg = settings.execution.bybit
+        self._key, self._secret = self._cfg.credentials()
+        self.rest = (
+            self._cfg.testnet_rest_base_url if self._cfg.use_testnet else self._cfg.rest_base_url
+        )
+        self.ws = (
+            self._cfg.testnet_private_ws_url if self._cfg.use_testnet else self._cfg.private_ws_url
+        )
+        self._settle = settings.screener.quote_coin
+        self._http = client or httpx.AsyncClient(base_url=self.rest, timeout=10.0)
+        log.warning("LIVE Bybit broker on %s", "TESTNET" if self._cfg.use_testnet else "PRODUCTION")
+
+    # ---- HTTP -------------------------------------------------------------------------
+
+    async def _request(self, method: str, path: str, params: dict[str, Any]) -> Any:
+        ts = str(int(time.time() * 1000))
+        recv = str(self._cfg.recv_window_ms)
+        if method == "GET":
+            payload = urlencode(params)
+            url, body = (f"{path}?{payload}" if payload else path), None
+        else:
+            payload = json.dumps(params, separators=(",", ":"))
+            url, body = path, payload
+        headers = {
+            "X-BAPI-API-KEY": self._key, "X-BAPI-TIMESTAMP": ts, "X-BAPI-RECV-WINDOW": recv,
+            "X-BAPI-SIGN": sign(self._secret, ts + self._key + recv + payload),
+            "Content-Type": "application/json",
+        }  # fmt: skip
+        resp = await self._http.request(method, url, content=body, headers=headers)
+        resp.raise_for_status()
+        data = resp.json()
+        if data.get("retCode", 0) != 0:
+            raise BybitError(int(data.get("retCode")), str(data.get("retMsg")))
+        return data.get("result", {})
+
+    async def check_account(self) -> None:
+        """Refuse hedge mode (positionIdx 1/2): the engine assumes one-way positions."""
+        res = await self._request(
+            "GET", "/v5/position/list", {"category": "linear", "settleCoin": self._settle}
+        )
+        if any(int(p.get("positionIdx", 0)) in (1, 2) for p in res.get("list", [])):
+            raise RuntimeError("Bybit account is in hedge mode; switch USDT perps to one-way mode")
+
+    # ---- broker interface --------------------------------------------------------------
+
+    async def place(self, req: OrderRequest) -> None:
+        params: dict[str, Any] = {
+            "category": "linear", "symbol": req.symbol,
+            "side": "Buy" if req.side is Side.BUY else "Sell",
+            "qty": fmt(req.qty), "orderLinkId": req.client_id, "positionIdx": 0,
+        }  # fmt: skip
+        if req.reduce_only:
+            params["reduceOnly"] = True
+        if req.kind is OrderKind.MARKET:
+            params["orderType"] = "Market"
+        elif req.kind is OrderKind.LIMIT:
+            assert req.price is not None
+            params.update({"orderType": "Limit", "price": fmt(req.price), "timeInForce": "GTC"})
+        else:
+            assert req.trigger is not None
+            params.update({
+                "orderType": "Market", "triggerPrice": fmt(req.trigger),
+                "triggerDirection": 2 if req.side is Side.SELL else 1,
+                "triggerBy": self._cfg.trigger_by, "reduceOnly": True,
+            })  # fmt: skip
+        try:
+            await self._request("POST", "/v5/order/create", params)
+        except BybitError as exc:
+            await self._emit(
+                OrderUpdate(
+                    req.client_id, req.symbol, OrderStatus.REJECTED, reason=f"{exc.code}: {exc.msg}"
+                )
+            )
+            return
+        except httpx.HTTPError as exc:
+            log.error("place %s: network error %s; reconciliation will resolve", req.client_id, exc)
+            return
+        await self._emit(OrderUpdate(req.client_id, req.symbol, OrderStatus.NEW))
+
+    async def cancel(self, req: OrderRequest) -> None:
+        try:
+            await self._request("POST", "/v5/order/cancel", {
+                "category": "linear", "symbol": req.symbol, "orderLinkId": req.client_id,
+            })  # fmt: skip
+        except BybitError as exc:
+            if exc.code not in _ORDER_GONE:
+                raise
+            log.info("cancel %s: already gone (%s)", req.client_id, exc.msg)
+        await self._emit(OrderUpdate(req.client_id, req.symbol, OrderStatus.CANCELED))
+
+    async def open_orders(self) -> list[BrokerOrder]:
+        seen: dict[str, BrokerOrder] = {}
+        for extra in ({}, {"orderFilter": "StopOrder"}):
+            cursor = ""
+            while True:
+                params = {"category": "linear", "settleCoin": self._settle, "limit": 50, **extra}
+                if cursor:
+                    params["cursor"] = cursor
+                res = await self._request("GET", "/v5/order/realtime", params)
+                for o in res.get("list", []):
+                    cid = o.get("orderLinkId") or ""
+                    if not cid or cid in seen:
+                        continue
+                    trig = Decimal(str(o.get("triggerPrice") or "0"))
+                    kind = (
+                        OrderKind.STOP_MARKET
+                        if trig > ZERO and o.get("orderStatus") == "Untriggered"
+                        else OrderKind.LIMIT
+                        if o.get("orderType") == "Limit"
+                        else OrderKind.MARKET
+                    )
+                    price = (
+                        trig
+                        if kind is OrderKind.STOP_MARKET
+                        else Decimal(str(o.get("price") or "0"))
+                    )
+                    seen[cid] = BrokerOrder(
+                        cid,
+                        o["symbol"],
+                        kind,
+                        Side.BUY if o["side"] == "Buy" else Side.SELL,
+                        Decimal(str(o["qty"])) - Decimal(str(o.get("cumExecQty") or "0")),
+                        price if price > ZERO else None,
+                    )
+                cursor = res.get("nextPageCursor") or ""
+                if not cursor:
+                    break
+        return list(seen.values())
+
+    async def positions(self) -> dict[str, BrokerPosition]:
+        res = await self._request(
+            "GET", "/v5/position/list", {"category": "linear", "settleCoin": self._settle}
+        )
+        out = {}
+        for p in res.get("list", []):
+            size = Decimal(str(p.get("size") or "0"))
+            if size == ZERO:
+                continue
+            signed = size if p.get("side") == "Buy" else -size
+            out[p["symbol"]] = BrokerPosition(
+                p["symbol"], signed, Decimal(str(p.get("avgPrice") or "0"))
+            )
+        return out
+
+    async def equity(self) -> Decimal:
+        res = await self._request("GET", "/v5/account/wallet-balance", {"accountType": "UNIFIED"})
+        rows = res.get("list", [])
+        return Decimal(str(rows[0].get("totalEquity") or "0")) if rows else ZERO
+
+    # ---- private stream ----------------------------------------------------------------
+
+    def auth_message(self, now_ms: int | None = None) -> dict[str, Any]:
+        expires = (now_ms or int(time.time() * 1000)) + 10_000
+        return {
+            "op": "auth",
+            "args": [self._key, expires, sign(self._secret, f"GET/realtime{expires}")],
+        }
+
+    async def run_user_stream(self, on_reconnect: Callable[[], Awaitable[Any]]) -> None:
+        backoff = 1.0
+        while True:
+            try:
+                async with websockets.connect(self.ws) as ws:
+                    await ws.send(json.dumps(self.auth_message()))
+                    reply = json.loads(await ws.recv())
+                    if not reply.get("success"):
+                        raise RuntimeError(f"Bybit private auth failed: {reply}")
+                    await ws.send(json.dumps({"op": "subscribe", "args": ["order", "execution"]}))
+                    backoff = 1.0
+                    await on_reconnect()
+                    pinger = asyncio.create_task(self._ping(ws))
+                    try:
+                        async for raw in ws:
+                            await self.on_stream(json.loads(raw))
+                    finally:
+                        pinger.cancel()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - reconnect on anything
+                log.warning("Bybit private stream error %s; reconnecting in %.0fs", exc, backoff)
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, 60.0)
+
+    async def _ping(self, ws: Any) -> None:
+        while True:
+            await asyncio.sleep(self._cfg.ping_interval_s)
+            await ws.send(json.dumps({"op": "ping"}))
+
+    async def on_stream(self, msg: dict[str, Any]) -> None:
+        topic = msg.get("topic")
+        if topic == "execution":
+            for e in msg.get("data", []):
+                if (u := parse_execution(e)) is not None:
+                    await self._emit(u)
+        elif topic == "order":
+            for o in msg.get("data", []):
+                if (u := parse_order_message(o)) is not None:
+                    await self._emit(u)

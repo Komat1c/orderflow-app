@@ -170,6 +170,25 @@ $("release").addEventListener("click", async () => {
   try { await api("kill/release", "POST"); toast("Kill switch released"); refreshFast(); } catch (e) { toast(e.message); }
 });
 
+// ---------------------------------------------------------------- app bridge (Android)
+const APP = window.OrderflowApp;
+if (APP) {
+  $("appactions").hidden = false;
+  document.querySelectorAll("[data-app]").forEach((b) => b.addEventListener("click", () => {
+    const act = b.dataset.app;
+    if (act === "stopBot" && !confirm("Stop the bot? Open positions keep their exchange-side stop and targets, but nothing manages them until you start it again.")) return;
+    if (act === "restartBot" && !confirm("Restart the bot?")) return;
+    APP[act]();
+  }));
+}
+
+function renderUniverse(u) {
+  if (!u || !u.enabled) { $("universe").innerHTML = `<p class="muted">Universe screening is off (Bybit only).</p>`; return; }
+  const head = `<p class="muted">${esc(u.screened)} contracts screened ${u.ts ? "at " + time(u.ts) : ""} · deep analysis: ${u.deep.map(esc).join(", ") || "–"}</p>`;
+  $("universe").innerHTML = head + (u.rows || []).slice(0, 25).map((r) => `<div class="item"><div class="top"><span class="sym">${esc(r.symbol)}</span>
+    <span class="num">${num(r.distance_atr)} ATR</span></div><div class="sub">${esc(r.window)}D low ${esc(r.low)} · last ${esc(r.price)}${r.swept ? " · swept today" : ""} · 24h $${num(r.turnover_m, 0)}M${r.deep ? " · <b>deep</b>" : ""}</div></div>`).join("");
+}
+
 // ---------------------------------------------------------------- polling
 async function refreshFast() {
   try {
@@ -181,8 +200,8 @@ async function refreshFast() {
 }
 async function refreshSlow() {
   try {
-    const [tr, month, ev] = await Promise.all([api("trades?days=7"), api("trades?days=30"), api("events")]);
-    renderHistory(tr); renderPnl(month); renderEvents(ev);
+    const [tr, month, ev, uni] = await Promise.all([api("trades?days=7"), api("trades?days=30"), api("events"), api("universe")]);
+    renderHistory(tr); renderPnl(month); renderEvents(ev); renderUniverse(uni);
   } catch (e) { /* shown by refreshFast */ }
 }
 refreshFast(); refreshSlow();

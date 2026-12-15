@@ -38,6 +38,33 @@ lock. The dashboard is served by the engine on `127.0.0.1:8765` and shown in a W
 Run the same runtime on a PC: `python -m orderflow.runtime` (live data, paper) or
 `python -m orderflow.runtime --feed synthetic` (offline demo). It prints the dashboard URL.
 
+## Exchanges: Binance or Bybit, and the whole Bybit market
+
+`runtime.venue` (app: Settings → Exchange) selects where market data comes from **and**
+where orders go: `binance_usdm` or `bybit_linear`. Both brokers default to their testnet.
+
+On Bybit the bot can scan **every USDT perpetual** (`screener.enabled`, app switch "scan
+ALL"), in two stages, because a phone cannot stream live order flow for hundreds of
+contracts:
+
+1. **Screen** (every 15 min): all trading USDT perps with at least $10M 24h turnover (top
+   300 by turnover) are measured against their 3D/7D lows from hourly candles, one REST
+   call each.
+2. **Deep analysis**: the 6 closest (within 0.5 ATR of a low, or having swept it) get
+   live trades + order book, 1m-candle warm-up, footprint, absorption, exhaustion, scoring
+   and execution. Pinned symbols and symbols with an open trade or pending approval
+   always stay; others are dropped 45 minutes after leaving the shortlist. A promoted
+   symbol still needs 60 minutes of live order flow before it can trade.
+
+The Control tab lists the screen (closest symbols first) and the current deep set.
+Bybit klines have no taker-buy volume, so warm-up candles are split 50/50 (they never
+feed the footprint, which uses live trades only). GEX applies to BTC and ETH on either
+exchange. Live Bybit trading uses v5 conditional market orders for stops
+(`triggerDirection`, mark-price trigger, reduce-only) and the private `order` /
+`execution` streams; like the Binance broker it is tested against a mocked exchange
+and **has not yet run against Bybit**, so use the testnet first. Note that testnet
+prices differ from the real market, which the signals are computed from.
+
 ## Why there is no pydantic
 
 pydantic's core is a compiled Rust extension that does not package reliably for Android, so
@@ -183,7 +210,7 @@ Every decision carries plain-English reasons, shown by the CLI.
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
-pytest                        # 201 tests, no network or database needed
+pytest                        # 213 tests, no network or database needed
 ```
 
 Run the live pipeline (needs internet access to Binance):

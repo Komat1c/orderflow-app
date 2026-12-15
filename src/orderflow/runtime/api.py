@@ -14,6 +14,7 @@ Endpoints
   GET  /api/symbol/<SYM>      full latest analysis and decision for one symbol
   GET  /api/trades?days=7     trade history from the state store
   GET  /api/events            recent events
+  GET  /api/universe          whole-market screen (Bybit): nearest to a low, deep set
   POST /api/kill              engage kill switch   (JSON body {"reason": "..."} optional)
   POST /api/kill/release      release kill switch
   POST /api/approve/<id>      approve a pending setup
@@ -164,6 +165,20 @@ def trades_view(rt: Runtime, days: int) -> list[dict[str, Any]]:
     } for t in reversed(rt.engine.store.trades_since(since))]  # fmt: skip
 
 
+def universe_view(rt: Runtime) -> dict[str, Any]:
+    u = rt.universe
+    deep = set(rt.builders)
+    return {
+        "enabled": rt.s.screener.enabled and rt.feed.dynamic,
+        "ts": u.ts, "screened": u.screened, "deep": sorted(deep), "shortlist": u.shortlist,
+        "rows": [{
+            "symbol": r.symbol, "price": r.price, "window": r.window, "low": r.low,
+            "distance_atr": round(r.distance_atr, 2), "swept": r.swept,
+            "turnover_m": round(r.turnover_24h / 1e6, 1), "deep": r.symbol in deep,
+        } for r in u.rows[:50]],
+    }  # fmt: skip
+
+
 def events_view(rt: Runtime) -> list[dict[str, Any]]:
     return [{"ts": e.ts, "kind": e.kind, "data": e.data} for e in reversed(rt.events)]
 
@@ -248,6 +263,8 @@ class Api:
                 return ok(trades_view(rt, max(1, min(days, 365))))
             if parts == ["events"]:
                 return ok(events_view(rt))
+            if parts == ["universe"]:
+                return ok(universe_view(rt))
             return bad("not found", 404)
         if method != "POST" or eng is None:
             return bad("method not allowed", 405)
