@@ -309,6 +309,7 @@ runtime:
   tick_interval_s: 1.0                # housekeeping cadence (timeouts, daily loss)
   synthetic_speed: 600                # synthetic feed: market seconds per real second
   synthetic_history_days: 22
+  strategy: standard                  # standard | a profile in config/profiles (e.g. deep_sweep)
   events_kept: 200
 
 alerts:

@@ -35,6 +35,10 @@ Positive = Annotated[float, Field(gt=0)]
 PositiveInt = Annotated[int, Field(gt=0)]
 
 
+STANDARD_STRATEGY = "standard"
+PROFILES_DIR = "profiles"
+
+
 class _Strict(BaseModel):
     """Frozen, extra keys forbidden (see orderflow.core.schema)."""
 
@@ -639,6 +643,7 @@ class RuntimeSettings(_Strict):
     synthetic_speed: Positive
     synthetic_history_days: Annotated[int, Field(ge=2, le=60)]
     events_kept: PositiveInt
+    strategy: str = STANDARD_STRATEGY  # or the name of a file in config/profiles
 
 
 class AlertSettings(_Strict):
@@ -752,16 +757,40 @@ def deep_merge(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _yaml_mapping(p: Path) -> dict[str, Any]:
+    data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    if not isinstance(data, dict):
+        raise TypeError(f"{p}: top level must be a mapping")
+    return data
+
+
+def profile_names(config_dir: str | Path) -> list[str]:
+    """Strategies available in ``config_dir/profiles`` (plus the standard one)."""
+    d = Path(config_dir) / PROFILES_DIR
+    return (
+        [STANDARD_STRATEGY] + sorted(p.stem for p in d.glob("*.yaml"))
+        if d.is_dir()
+        else [STANDARD_STRATEGY]
+    )
+
+
 def load_settings(path: str | Path, overrides: str | Path | None = None) -> Settings:
     """Load settings.yaml, optionally overlaid by a second YAML file (the phone app writes
-    the user's choices, e.g. mode or symbols, to an overrides file)."""
-    with Path(path).open("r", encoding="utf-8") as fh:
-        raw = yaml.safe_load(fh)
-    if overrides is not None and Path(overrides).exists():
-        extra = yaml.safe_load(Path(overrides).read_text(encoding="utf-8")) or {}
-        if not isinstance(extra, dict) or not isinstance(raw, dict):
-            raise TypeError(f"{overrides}: top level must be a mapping")
-        raw = deep_merge(raw, extra)
-    if not isinstance(raw, dict):
-        raise TypeError(f"{path}: top level must be a mapping")
-    return Settings.model_validate(raw)
+    the user's choices, e.g. mode or symbols, to an overrides file).
+
+    Layering: settings.yaml < strategy profile < overrides. The profile is the one named by
+    ``runtime.strategy`` (from either file), read from ``config/profiles/<name>.yaml``.
+    """
+    path = Path(path)
+    raw = _yaml_mapping(path)
+    extra = _yaml_mapping(Path(overrides)) if overrides and Path(overrides).exists() else {}
+    merged = deep_merge(raw, extra)
+    strategy = (merged.get("runtime") or {}).get("strategy", STANDARD_STRATEGY)
+    if strategy != STANDARD_STRATEGY:
+        if not isinstance(strategy, str) or not strategy.replace("_", "").isalnum():
+            raise ValueError(f"runtime.strategy: invalid name {strategy!r}")
+        profile = path.parent / PROFILES_DIR / f"{strategy}.yaml"
+        if not profile.exists():
+            raise ValueError(f"runtime.strategy: no profile {profile}")
+        merged = deep_merge(deep_merge(raw, _yaml_mapping(profile)), extra)
+    return Settings.model_validate(merged)

@@ -77,15 +77,44 @@ object Prefs {
     fun dataDir(ctx: Context) = File(ctx.filesDir, "data")
     fun overridesFile(ctx: Context) = File(configDir(ctx), "overrides.yaml")
 
-    /** Copy the bundled config (assets/config) to app storage, refreshing it on every start. */
+    /** Copy the bundled config (assets/config, with sub-folders such as profiles/) to app
+     *  storage, refreshing it on every start. */
     fun installConfig(ctx: Context) {
-        val dir = configDir(ctx).apply { mkdirs() }
         dataDir(ctx).mkdirs()
-        for (name in ctx.assets.list("config") ?: emptyArray()) {
-            ctx.assets.open("config/$name").use { input ->
-                File(dir, name).outputStream().use { input.copyTo(it) }
+        copyAssets(ctx, "config", configDir(ctx))
+    }
+
+    private fun copyAssets(ctx: Context, path: String, dest: File) {
+        dest.mkdirs()
+        for (name in ctx.assets.list(path) ?: emptyArray()) {
+            val child = "$path/$name"
+            // Asset folders list their children; files list nothing.
+            if (!ctx.assets.list(child).isNullOrEmpty()) {
+                copyAssets(ctx, child, File(dest, name))
+            } else {
+                ctx.assets.open(child).use { input -> File(dest, name).outputStream().use { input.copyTo(it) } }
             }
         }
+    }
+
+    const val STANDARD_STRATEGY = "standard"
+    private val PROFILE_RE = Regex("^[a-z0-9_]{1,40}$")
+
+    /** Strategies: the standard one plus every profile bundled in assets/config/profiles. */
+    fun strategies(ctx: Context): List<String> =
+        listOf(STANDARD_STRATEGY) + (ctx.assets.list("config/profiles") ?: emptyArray())
+            .filter { it.endsWith(".yaml") }.map { it.removeSuffix(".yaml") }
+            .filter { PROFILE_RE.matches(it) }.sorted()
+
+    fun strategyLabel(name: String): String = when (name) {
+        STANDARD_STRATEGY -> "Standard (score-based)"
+        "deep_sweep" -> "Deep sweep only (being tested)"
+        else -> name.replace('_', ' ').replaceFirstChar { it.uppercase() }
+    }
+
+    fun strategy(ctx: Context): String {
+        val s = get(ctx, "strategy", STANDARD_STRATEGY)
+        return if (s == STANDARD_STRATEGY || PROFILE_RE.matches(s)) s else STANDARD_STRATEGY
     }
 
     /** The user's choices, layered over settings.yaml by the engine. */
@@ -104,6 +133,7 @@ object Prefs {
             appendLine("  require_approval: ${flag(ctx, "approval", false)}")
             appendLine("  feed: ${if (flag(ctx, "demo", false)) "synthetic" else "binance"}")
             appendLine("  api_port: $API_PORT")
+            appendLine("  strategy: ${strategy(ctx)}")
             appendLine("screener: {enabled: ${flag(ctx, "scan_all", true)}}")
             appendLine("universe:")
             appendLine("  - {venue: $venue, symbols: [$symbols]}")

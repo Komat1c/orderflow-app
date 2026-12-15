@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import time, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -74,3 +75,32 @@ def test_dsn_comes_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
         s.storage.dsn()
     monkeypatch.setenv(s.storage.dsn_env, "postgresql://x")
     assert s.storage.dsn() == "postgresql://x"
+
+
+# --- strategy profiles ----------------------------------------------------------------------
+
+
+def test_strategy_profile_layering(tmp_path: Path) -> None:
+    from orderflow.core.config import load_settings, profile_names
+
+    assert profile_names(CONFIG_PATH.parent)[:1] == ["standard"]
+    assert "deep_sweep" in profile_names(CONFIG_PATH.parent)
+    std = load_settings(CONFIG_PATH)
+    assert std.runtime.strategy == "standard" and not std.scoring.require_deep_sweep
+
+    ov = tmp_path / "ov.yaml"
+    ov.write_text("runtime: {strategy: deep_sweep}\nscoring: {min_rr: 1.7}\n")
+    s = load_settings(CONFIG_PATH, ov)
+    assert s.runtime.strategy == "deep_sweep" and s.scoring.require_deep_sweep
+    assert s.scoring.min_score == 0.3  # from the profile
+    assert s.scoring.min_rr == 1.7  # the user's override wins over the profile
+
+
+@pytest.mark.parametrize("name", ["../settings", "nope"])
+def test_strategy_profile_rejects_bad_names(tmp_path: Path, name: str) -> None:
+    from orderflow.core.config import load_settings
+
+    ov = tmp_path / "ov.yaml"
+    ov.write_text(f"runtime: {{strategy: '{name}'}}\n")
+    with pytest.raises(ValueError, match="runtime.strategy"):
+        load_settings(CONFIG_PATH, ov)

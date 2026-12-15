@@ -77,6 +77,7 @@ def status_view(rt: Runtime) -> dict[str, Any]:
             else rt.s.execution.binance.use_testnet
         ),
         "feed": rt.s.runtime.feed.value,
+        "strategy": rt.s.runtime.strategy,
         "require_approval": rt.s.runtime.require_approval,
         "now": rt.now(),
         "started": rt.started,
@@ -203,9 +204,10 @@ class Api:
             status, ctype, body = await asyncio.wait_for(self._dispatch(reader), timeout=10.0)
         except TimeoutError:
             status, ctype, body = 408, "application/json", dumps({"error": "request timeout"})
-        except Exception:
+        except Exception as exc:  # the dashboard shows the reason (token-protected, localhost)
             log.exception("API error")
-            status, ctype, body = 500, "application/json", dumps({"error": "internal error"})
+            err = f"internal error: {type(exc).__name__}: {exc}"[:300]
+            status, ctype, body = 500, "application/json", dumps({"error": err})
         head = (
             f"HTTP/1.1 {status} {_REASONS.get(status, 'OK')}\r\n"
             f"Content-Type: {ctype}\r\nContent-Length: {len(body)}\r\n"

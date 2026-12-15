@@ -40,11 +40,14 @@ document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click
 
 // ---------------------------------------------------------------- status + approvals
 let lastStatus = null;
+const STRATEGY_LABELS = { standard: "standard strategy", deep_sweep: "deep sweep only" };
+
 function renderStatus(s) {
   lastStatus = s;
   const mode = s.mode === "live" ? (s.testnet ? "LIVE · TESTNET" : "LIVE") : s.mode.toUpperCase();
   $("mode").textContent = mode; $("mode").className = `badge ${s.mode === "live" ? "live" : "paper"}`;
-  $("phase").textContent = `${s.phase}${s.feed === "synthetic" ? " · demo data" : ""}`;
+  const strat = STRATEGY_LABELS[s.strategy] || s.strategy || "standard";
+  $("phase").textContent = `${s.phase}${s.feed === "synthetic" ? " · demo data" : ""} · ${strat}`;
   const e = s.engine || {};
   $("ks").hidden = !e.kill_switch;
   const day = e.day || {};
@@ -55,7 +58,7 @@ function renderStatus(s) {
   $("count").textContent = day.trades_opened ?? "–";
   $("open").textContent = (e.open_trades || []).length;
   $("ksflat").textContent = "";
-  $("settingsinfo").innerHTML = `Mode <b>${esc(mode)}</b> · approvals ${s.require_approval ? "required" : "off"} · Telegram ${s.telegram ? "on" : "off"}`;
+  $("settingsinfo").innerHTML = `Mode <b>${esc(mode)}</b> · strategy <b>${esc(strat)}</b> · approvals ${s.require_approval ? "required" : "off"} · Telegram ${s.telegram ? "on" : "off"}`;
   const blocked = e.blocked_symbols || [];
   $("blockedcard").hidden = blocked.length === 0;
   $("blocked").innerHTML = blocked.map((b) => `<button data-unblock="${esc(b)}">Unblock ${esc(b)}</button>`).join(" ");
@@ -119,12 +122,17 @@ async function showDetail(sym) {
 }
 
 // ---------------------------------------------------------------- trades + pnl
+const STATE_TAGS = { open: "open", pending_entry: "waiting for fill", failed: "failed" };
+
+// Every trade the bot made in the period, newest first. Open and pending ones are listed
+// too (tagged), so a trade shows up here as soon as it is placed, not only once it closes.
 function renderHistory(rows) {
-  const done = rows.filter((t) => t.state === "closed" || t.state === "failed");
-  $("history").innerHTML = done.length ? done.map((t) => `
-    <div class="item"><div class="top"><span class="sym">${esc(t.symbol)}</span>${t.state === "closed" ? signed(t.net_pnl) : `<span class="tag">failed</span>`}</div>
-    <div class="sub num">${time(t.created)} · qty ${esc(t.qty)} @ ${px(t.entry)} · ${esc(t.exit_reason)}</div></div>`).join("")
-    : `<p class="muted">No closed trades yet.</p>`;
+  $("history").innerHTML = rows.length ? rows.map((t) => {
+    const right = t.state === "closed" ? signed(t.net_pnl) : `<span class="tag">${esc(STATE_TAGS[t.state] || t.state)}</span>`;
+    const how = t.state === "closed" ? esc(t.exit_reason) : t.state === "open" ? `stop ${px(t.stop)}` : esc(t.exit_reason || "");
+    return `<div class="item"><div class="top"><span class="sym">${esc(t.symbol)}</span>${right}</div>
+    <div class="sub num">${time(t.created)} · qty ${esc(t.qty)} @ ${px(t.entry)}${how ? " · " + how : ""}</div></div>`;
+  }).join("") : `<p class="muted">No trades in the last 7 days.</p>`;
 }
 
 function renderPnl(rows) {
@@ -138,7 +146,9 @@ function renderPnl(rows) {
   $("pnlstats").innerHTML = `<div><small>Net</small><b>${signed(total)}</b></div><div><small>Trades</small><b>${closed.length}</b></div>
     <div><small>Win rate</small><b>${closed.length ? num((100 * wins.length) / closed.length, 0) + "%" : "–"}</b></div><div><small>Profit factor</small><b>${pf === null ? "–" : num(pf)}</b></div>`;
   drawCurve(pnl);
-  $("curvenote").textContent = closed.length ? "Cumulative net P&L per closed trade (after fees)." : "The equity curve appears after the first closed trade.";
+  const open = rows.filter((t) => t.state === "open" || t.state === "pending_entry").length;
+  const openNote = open ? ` ${open} trade${open > 1 ? "s are" : " is"} still open: P&L counts only after a trade closes.` : "";
+  $("curvenote").textContent = (closed.length ? "Cumulative net P&L per closed trade (after fees)." : "The equity curve appears after the first closed trade.") + openNote;
 }
 
 function drawCurve(pnl) {
@@ -210,11 +220,19 @@ async function refreshFast() {
     $("phase").textContent = TOKEN ? `offline: ${e.message}` : "missing access token in URL";
   }
 }
+// Each section loads on its own: one failing request must not blank the others, and its
+// error is shown in place instead of being swallowed.
 async function refreshSlow() {
-  try {
-    const [tr, month, ev, uni] = await Promise.all([api("trades?days=7"), api("trades?days=30"), api("events"), api("universe")]);
-    renderHistory(tr); renderPnl(month); renderEvents(ev); renderUniverse(uni);
-  } catch (e) { /* shown by refreshFast */ }
+  const jobs = [
+    ["trades?days=7", renderHistory, "history"],
+    ["trades?days=30", renderPnl, "pnlstats"],
+    ["events", renderEvents, "events"],
+    ["universe", renderUniverse, "universe"],
+  ];
+  await Promise.all(jobs.map(async ([path, render, box]) => {
+    try { render(await api(path)); }
+    catch (e) { $(box).innerHTML = `<p class="muted">Could not load: ${esc(e.message)}</p>`; }
+  }));
 }
 refreshFast(); refreshSlow();
 setInterval(refreshFast, 3000);

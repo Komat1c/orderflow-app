@@ -10,11 +10,13 @@ import android.text.InputType
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
+import android.widget.Spinner
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
@@ -38,6 +40,8 @@ class SettingsActivity : Activity() {
     private lateinit var bybit: RadioButton
     private lateinit var binance: RadioButton
     private lateinit var scanAll: Switch
+    private lateinit var strategy: Spinner
+    private lateinit var strategyNames: List<String>
     private lateinit var bybitKey: EditText
     private lateinit var bybitSecret: EditText
 
@@ -71,6 +75,22 @@ class SettingsActivity : Activity() {
         group.check(if (Prefs.isBybit(this)) bybit.id else binance.id)
         col.addView(group)
         scanAll = switch("Bybit: scan ALL USDT perpetuals (best 6 analysed live)", Prefs.flag(this, "scan_all", true))
+
+        label("Strategy")
+        strategyNames = Prefs.strategies(this).let { all ->
+            // Keep a saved strategy selectable even if this build no longer bundles it.
+            if (Prefs.strategy(this) in all) all else all + Prefs.strategy(this)
+        }
+        strategy = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@SettingsActivity, android.R.layout.simple_spinner_dropdown_item,
+                strategyNames.map { Prefs.strategyLabel(it) },
+            )
+            setSelection(strategyNames.indexOf(Prefs.strategy(this@SettingsActivity)).coerceAtLeast(0))
+            col.addView(this)
+        }
+        label("Deep sweep only: trades just the sweep that keeps falling below a 3- or 7-day low " +
+              "and is then reclaimed. Still being tested; use it in paper mode.", small = true)
 
         label("Trading mode")
         demo = switch("Demo data (offline, synthetic market)", Prefs.flag(this, "demo", false))
@@ -205,6 +225,7 @@ class SettingsActivity : Activity() {
             "telegram_token" to tgToken.text.toString(),
             "telegram_chat" to tgChat.text.toString(),
             "symbols" to symbols.text.toString(),
+            "strategy" to strategyNames[strategy.selectedItemPosition.coerceIn(0, strategyNames.lastIndex)],
         ))
         Prefs.writeOverrides(this)
         Toast.makeText(this, "Saved. Restarting…", Toast.LENGTH_SHORT).show()
