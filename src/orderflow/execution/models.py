@@ -55,6 +55,7 @@ class OrderRequest:
     price: Decimal | None = None  # LIMIT
     trigger: Decimal | None = None  # STOP_MARKET
     reduce_only: bool = False
+    post_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -202,6 +203,7 @@ class ManagedTrade:
                 "price": _s(r.price),
                 "trigger": _s(r.trigger),
                 "reduce_only": r.reduce_only,
+                "post_only": r.post_only,
                 "status": o.status.value,
                 "cum_filled": str(o.cum_filled),
                 "avg_price": _s(o.avg_price),
@@ -254,6 +256,7 @@ class ManagedTrade:
                 _d(o["price"]),
                 _d(o["trigger"]),
                 o["reduce_only"],
+                bool(o.get("post_only", False)),
             )
             t.orders[req.client_id] = OrderState(
                 req,

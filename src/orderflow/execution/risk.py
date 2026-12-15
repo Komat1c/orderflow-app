@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_FLOOR, Decimal
 from pathlib import Path
 
@@ -75,6 +75,16 @@ class DayStats:
     session_date: date
     start_equity: Decimal
     trades_opened: int = 0
+    consecutive_losses: int = 0
+
+
+def _in_asia_session(now: datetime, start_h: int, end_h: int) -> bool:
+    h = now.astimezone(UTC).hour
+    if start_h == end_h:
+        return False
+    if start_h < end_h:
+        return start_h <= h < end_h
+    return h >= start_h or h < end_h
 
 
 @dataclass(frozen=True)
@@ -138,6 +148,7 @@ def trade_gates(
     news: Sequence[NewsEvent],
     risk: RiskSettings,
     last_stop_out: Mapping[str, datetime] | None = None,
+    last_close_ts: datetime | None = None,
 ) -> list[str]:
     """Reasons to refuse a new trade (empty list = allowed)."""
     out: list[str] = []
@@ -167,4 +178,23 @@ def trade_gates(
     event = next((e for e in news if e.blocks(now)), None)
     if event is not None:
         out.append(f"news blackout: {event.title} at {event.time:%Y-%m-%d %H:%M} UTC")
+    if risk.skip_asia_session and _in_asia_session(
+        now, risk.asia_start_hour_utc, risk.asia_end_hour_utc
+    ):
+        out.append(
+            f"session filter: Asia hours ({risk.asia_start_hour_utc:02d}:00-"
+            f"{risk.asia_end_hour_utc:02d}:00 UTC) skipped"
+        )
+    if risk.max_consecutive_losses > 0 and day.consecutive_losses >= risk.max_consecutive_losses:
+        out.append(
+            f"circuit breaker: {day.consecutive_losses} consecutive losses "
+            f"(limit {risk.max_consecutive_losses})"
+        )
+    if risk.post_trade_cooldown_minutes > 0 and last_close_ts is not None:
+        post_cd = timedelta(minutes=risk.post_trade_cooldown_minutes)
+        if now - last_close_ts < post_cd:
+            out.append(
+                f"post-trade cooldown: last trade closed at {last_close_ts:%H:%M} UTC, "
+                f"waiting {risk.post_trade_cooldown_minutes} min"
+            )
     return out

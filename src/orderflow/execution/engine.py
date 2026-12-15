@@ -38,10 +38,10 @@ import logging
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from decimal import ROUND_CEILING, Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from typing import Any
 
-from orderflow.core.config import DailyLossAction, OrphanAction, Settings
+from orderflow.core.config import DailyLossAction, EntryMode, OrphanAction, Settings
 from orderflow.core.models import ZERO, Instrument, Side
 from orderflow.core.sessions import SessionCalendar
 from orderflow.execution.broker import Broker
@@ -99,10 +99,20 @@ class ExecutionEngine:
         self.blocked: set[str] = set(store.get("blocked_symbols", []))
         day = store.get("day")
         self.day: DayStats | None = (
-            DayStats(datetime.fromisoformat(day["date"]).date(), Decimal(day["start_equity"]),
-                     day["trades_opened"]) if day else None
-        )  # fmt: skip
+            DayStats(
+                datetime.fromisoformat(day["date"]).date(),
+                Decimal(day["start_equity"]),
+                day["trades_opened"],
+                int(day.get("consecutive_losses", 0)),
+            )
+            if day
+            else None
+        )
         self._loss_flattened_on: str | None = store.get("loss_flattened_on")
+        raw_last_close = store.get("last_close_ts")
+        self._last_close_ts: datetime | None = (
+            datetime.fromisoformat(raw_last_close) if raw_last_close else None
+        )
         # symbol -> time of its last losing stop-out (persisted: survives restarts)
         self._last_stop_out: dict[str, datetime] = {
             k: datetime.fromisoformat(v) for k, v in (store.get("last_stop_out") or {}).items()
@@ -130,6 +140,7 @@ class ExecutionEngine:
                     "date": self.day.session_date.isoformat(),
                     "start_equity": str(self.day.start_equity),
                     "trades_opened": self.day.trades_opened,
+                    "consecutive_losses": self.day.consecutive_losses,
                 },
             )
 
@@ -166,6 +177,7 @@ class ExecutionEngine:
             open_symbols=[t.symbol for t in self.trades.values()],
             kill_switch=self.kill_switch, blocked_symbols=sorted(self.blocked),
             news=self.news, risk=self.s.risk, last_stop_out=self._last_stop_out,
+            last_close_ts=self._last_close_ts,
         )  # fmt: skip
         size = size_position(equity, signal.entry, signal.risk, inst, self.s.risk, self.cfg)
         if size.risk_amount == ZERO:
@@ -197,7 +209,15 @@ class ExecutionEngine:
             targets=[str(t.price) for t in signal.targets],
             score=round(signal.score, 2),
         )
-        await self._place(trade, OrderKind.MARKET, OrderRole.ENTRY, Side.BUY, size.qty)
+        if self.s.scoring.entry is EntryMode.LIMIT_POST_ONLY:
+            tick = inst.tick_size
+            limit_price = (signal.entry / tick).to_integral_value(rounding=ROUND_FLOOR) * tick
+            await self._place(
+                trade, OrderKind.LIMIT, OrderRole.ENTRY, Side.BUY, size.qty,
+                price=limit_price, post_only=True,
+            )
+        else:
+            await self._place(trade, OrderKind.MARKET, OrderRole.ENTRY, Side.BUY, size.qty)
         return trade, []
 
     async def _place(
@@ -209,6 +229,7 @@ class ExecutionEngine:
         qty: Decimal,
         price: Decimal | None = None,
         trigger: Decimal | None = None,
+        post_only: bool = False,
     ) -> OrderState:
         req = OrderRequest(
             trade.next_id(self.cfg.client_id_prefix, role),
@@ -221,6 +242,7 @@ class ExecutionEngine:
             price,
             trigger,
             reduce_only=role is not OrderRole.ENTRY,
+            post_only=post_only,
         )
         st = OrderState(req)
         trade.orders[req.client_id] = st
@@ -529,6 +551,40 @@ class ExecutionEngine:
             trade.state = TradeState.CLOSED
         trade.exit_reason = reason
         trade.closed_ts = self.now()
+        if trade.state is TradeState.CLOSED and trade.filled_qty > ZERO and trade.realized_pnl == ZERO:
+            try:
+                settled = await self.broker.fetch_closed_pnl(
+                    trade.symbol, trade.created_ts, order_link_ids=set(trade.orders)
+                )
+            except Exception as exc:  # noqa: BLE001 - best-effort settlement lookup
+                log.warning("closed-pnl lookup failed for %s: %s", trade.symbol, exc)
+                settled = None
+            if settled is not None:
+                trade.realized_pnl = settled.pnl + trade.fees
+                trade.log(trade.closed_ts, f"exchange closedPnl settled: {settled.pnl:+.2f}")
+            else:
+                exit_px = next(
+                    (
+                        o.avg_price
+                        for o in reversed(list(trade.orders.values()))
+                        if o.request.role is not OrderRole.ENTRY and o.avg_price is not None
+                    ),
+                    None,
+                )
+                entry_px = trade.avg_entry or trade.entry_ref
+                if exit_px is not None:
+                    trade.realized_pnl = trade.filled_qty * (exit_px - entry_px)
+                    trade.log(trade.closed_ts, f"fallback exit price {exit_px} -> pnl {trade.realized_pnl:+.2f}")
+        if trade.state is TradeState.CLOSED:
+            self._last_close_ts = trade.closed_ts
+            self.store.put("last_close_ts", trade.closed_ts.isoformat())
+            if self.day is not None:
+                if trade.net_pnl < ZERO:
+                    self.day.consecutive_losses += 1
+                    self._save_day()
+                elif trade.net_pnl > ZERO and self.day.consecutive_losses > 0:
+                    self.day.consecutive_losses = 0
+                    self._save_day()
         if reason == "stop":  # losing stop (not breakeven): start the symbol's cooldown
             self._last_stop_out[trade.symbol] = trade.closed_ts
             self.store.put(
@@ -749,6 +805,7 @@ class ExecutionEngine:
                 "date": self.day.session_date.isoformat(),
                 "start_equity": str(self.day.start_equity),
                 "trades_opened": self.day.trades_opened,
+                "consecutive_losses": self.day.consecutive_losses,
             },
             "open_trades": [{
                 "trade_id": t.trade_id, "symbol": t.symbol, "state": t.state.value,

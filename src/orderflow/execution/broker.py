@@ -56,3 +56,13 @@ class Broker(ABC):
         """Positions closed on the account in [since, until], each marked as closed by the
         bot (an order id starting with ``our_prefix``) or not. ``None`` = not supported."""
         return None
+
+    async def fetch_closed_pnl(
+        self,
+        symbol: str,
+        since: datetime,
+        order_link_ids: set[str] | None = None,
+        delays: tuple[float, ...] = (0.0, 0.6, 1.4),
+    ) -> ClosedPosition | None:
+        """Fetch a recently settled closed-PnL record with retry for exchange settlement lag."""
+        return None

@@ -1,0 +1,17 @@
+# MLE 2.0 Maker profile: Post-Only Maker entries (2 bps/side), skip Asia (00:00-07:00 UTC),
+# 3-consecutive-loss circuit breaker, and 15m post-trade cooldown.
+scoring:
+  entry: limit_post_only
+  require_deep_sweep: false
+  min_score: 0.55
+  min_rr: 1.5
+  fee_rate_round_trip: 0.0004
+risk:
+  skip_asia_session: true
+  asia_start_hour_utc: 0
+  asia_end_hour_utc: 7
+  max_consecutive_losses: 3
+  post_trade_cooldown_minutes: 15
+backtest:
+  grid_min_score: [0.55]
+  grid_min_rr: [1.5]

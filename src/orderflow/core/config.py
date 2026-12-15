@@ -185,6 +185,11 @@ class RiskSettings(_Strict):
     max_trades_per_day: PositiveInt
     cooldown_after_stop_minutes: Annotated[int, Field(ge=0)] = 0
 
+    max_consecutive_losses: Annotated[int, Field(ge=0)] = 0
+    post_trade_cooldown_minutes: Annotated[int, Field(ge=0)] = 0
+    skip_asia_session: bool = False
+    asia_start_hour_utc: Annotated[int, Field(ge=0, le=23)] = 0
+    asia_end_hour_utc: Annotated[int, Field(ge=0, le=23)] = 7
     @model_validator(mode="after")
     def _ceiling(self) -> RiskSettings:
         if self.risk_per_trade_pct > self.risk_per_trade_ceiling_pct:
@@ -461,6 +466,7 @@ SCORE_COMPONENTS = (
 
 class EntryMode(str, Enum):
     MARKET = "market"
+    LIMIT_POST_ONLY = "limit_post_only"
 
 
 class RrBasis(str, Enum):

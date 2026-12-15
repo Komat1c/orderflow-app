@@ -55,6 +55,28 @@ from orderflow.execution.models import (
 log = logging.getLogger(__name__)
 
 CLOSED_PNL_WINDOW = timedelta(days=7)  # Bybit's maximum startTime..endTime span
+_ALLOWED_ENDPOINTS: frozenset[tuple[str, str]] = frozenset({
+    ("GET", "/v5/position/list"),
+    ("GET", "/v5/position/closed-pnl"),
+    ("POST", "/v5/position/trading-stop"),
+    ("POST", "/v5/order/create"),
+    ("POST", "/v5/order/cancel"),
+    ("POST", "/v5/order/amend"),
+    ("GET", "/v5/order/realtime"),
+    ("GET", "/v5/order/history"),
+    ("GET", "/v5/execution/list"),
+    ("GET", "/v5/account/wallet-balance"),
+})
+
+
+def is_allowed_endpoint(method: str, path: str) -> bool:
+    """Permit only order, position-stop, and read endpoints (never withdrawals/transfers)."""
+    m = method.upper()
+    clean = path.split("?", 1)[0]
+    if (m, clean) in _ALLOWED_ENDPOINTS:
+        return True
+    return m == "GET" and clean.startswith("/v5/market/")
+
 PAGE_LIMIT = 100  # Bybit's maximum page size
 
 
@@ -159,6 +181,8 @@ class BybitBroker(Broker):
     # ---- HTTP -------------------------------------------------------------------------
 
     async def _request(self, method: str, path: str, params: dict[str, Any]) -> Any:
+        if not is_allowed_endpoint(method, path):
+            raise PermissionError(f"Bybit endpoint blocked by policy: {method} {path}")
         ts = str(int(time.time() * 1000))
         recv = str(self._cfg.recv_window_ms)
         if method == "GET":
@@ -208,7 +232,8 @@ class BybitBroker(Broker):
             params["orderType"] = "Market"
         elif req.kind is OrderKind.LIMIT:
             assert req.price is not None
-            params.update({"orderType": "Limit", "price": fmt(req.price), "timeInForce": "GTC"})
+            tif = "PostOnly" if req.post_only and not req.reduce_only else "GTC"
+            params.update({"orderType": "Limit", "price": fmt(req.price), "timeInForce": tif})
         else:
             assert req.trigger is not None
             params.update({
@@ -352,6 +377,41 @@ class BybitBroker(Broker):
         except (KeyError, ValueError, ArithmeticError) as exc:
             log.warning("skipping malformed closed-pnl record %s: %s", r, exc)
             return None
+
+    async def fetch_closed_pnl(
+        self,
+        symbol: str,
+        since: datetime,
+        order_link_ids: set[str] | None = None,
+        delays: tuple[float, ...] = (0.0, 0.6, 1.4),
+    ) -> ClosedPosition | None:
+        """Retry /v5/position/closed-pnl to absorb Bybit's 300-1500 ms settlement lag."""
+        start_ms = _ms(since)
+        for idx, delay in enumerate(delays):
+            if delay > 0:
+                await asyncio.sleep(delay)
+            res = await self._request(
+                "GET",
+                "/v5/position/closed-pnl",
+                {"category": "linear", "symbol": symbol, "startTime": start_ms, "limit": 20},
+            )
+            rows = res.get("list", [])
+            if not rows:
+                continue
+            fallback: ClosedPosition | None = None
+            for r in rows:
+                rec = await self._closed_record(r, "")
+                if rec is None:
+                    continue
+                if fallback is None:
+                    fallback = rec
+                oid = str(r.get("orderId") or "")
+                link = self._link_ids.get(oid)
+                if order_link_ids and link and link in order_link_ids:
+                    return rec
+            if fallback is not None and (not order_link_ids or idx == len(delays) - 1):
+                return fallback
+        return None
 
     async def equity(self) -> Decimal:
         res = await self._request("GET", "/v5/account/wallet-balance", {"accountType": "UNIFIED"})
