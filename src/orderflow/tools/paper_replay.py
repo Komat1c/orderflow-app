@@ -75,14 +75,14 @@ async def replay(
         await engine.on_tick()
         stats["trades_seen"] += 1
         if next_scan is None:
-            next_scan = t.ts + step
+            next_scan = t.ts - (t.ts - EPOCH) % step + step
         if t.ts < next_scan:
             continue
         next_scan = t.ts - (t.ts - EPOCH) % step + step
         if len(hb.session_bars) < warmup:
             continue
         stats["scans"] += 1
-        result = scan_and_analyze(hb.snapshot(), settings, cal)
+        result = scan_and_analyze(hb.snapshot(closed_bars_only=True), settings, cal)
         if result is None:
             continue
         stats["candidates"] += 1
@@ -136,7 +136,10 @@ def main() -> None:
     else:
         raise SystemExit("give aggTrades files or --demo")
     engine, broker, stats = asyncio.run(replay(settings, inst, trades))
-    print(report(engine, broker, stats, Decimal(str(settings.account.paper_starting_balance))))
+    try:
+        print(report(engine, broker, stats, Decimal(str(settings.account.paper_starting_balance))))
+    finally:
+        engine.store.close()
 
 
 if __name__ == "__main__":

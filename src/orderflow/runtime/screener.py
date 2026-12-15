@@ -122,7 +122,7 @@ def screen_row(
     for n in sc.lookback_sessions:
         low = min(b.low for b in bars[-n:])
         dist = float((price - low) / a)
-        swept = today_low is not None and today_low < low
+        swept = (today_low is not None and today_low < low) or price < low
         row = ScreenRow(inst.symbol, price, turnover, a, n, low, dist, swept)
         if best is None or abs(dist) < abs(best.distance_atr):
             best = row

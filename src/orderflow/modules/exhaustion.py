@@ -133,8 +133,8 @@ def score_exhaustion(
 
     wanted = DivergenceKind.BULLISH if lows else DivergenceKind.BEARISH
     div = next(
-        (d for d in delta_divergences(window, fp_cfg)
-         if d.kind is wanted and d.second_ts >= pushes[0].start),
+        (d for d in delta_divergences(bars, fp_cfg)
+         if d.kind is wanted and d.second_ts >= pushes[-1].start),
         None,
     )  # fmt: skip
     if div is not None:

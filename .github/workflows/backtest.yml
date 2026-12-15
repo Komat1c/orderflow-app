@@ -74,7 +74,12 @@ jobs:
           sed -i "s#](equity.svg)#]($(basename "$OUT")/equity.svg)#" reports/LATEST.md
           git add reports
           git commit -m "Backtest report $(basename "$OUT") [skip ci]"
-          for i in 1 2 3; do git pull --rebase && git push && break; sleep 5; done
+          pushed=false
+          for i in 1 2 3; do
+            if git pull --rebase && git push; then pushed=true; break; fi
+            sleep 5
+          done
+          $pushed
 
       - uses: actions/upload-artifact@v4
         if: always()

@@ -195,11 +195,13 @@ def simulate_symbol(
         next_scan = t.ts - (t.ts - _EPOCH) % interval + interval
         if t.ts < evaluate_from or len(hb.session_bars) < warm:
             continue
-        result = scan_and_analyze(hb.snapshot(), settings, cal)
+        result = scan_and_analyze(hb.snapshot(closed_bars_only=True), settings, cal)
         if result is None:
             continue
         sig = score_setup(result, settings)
         if sig.vetoes or sig.stop is None or not sig.targets or sig.rr is None or sig.risk is None:
+            continue
+        if sig.coverage < settings.scoring.min_coverage:
             continue
         if sig.score < bt.study_min_score or sig.rr < bt.study_min_rr:
             continue

@@ -72,6 +72,19 @@ INSTRUMENTS_PATH = "/v5/market/instruments-info"
 TICKERS_PATH = "/v5/market/tickers"
 KLINE_PATH = "/v5/market/kline"
 KLINE_LIMIT = 1000
+_KLINE_STEP_MS = {
+    "1": 60_000,
+    "3": 180_000,
+    "5": 300_000,
+    "15": 900_000,
+    "30": 1_800_000,
+    "60": 3_600_000,
+    "120": 7_200_000,
+    "240": 14_400_000,
+    "360": 21_600_000,
+    "720": 43_200_000,
+    "D": 86_400_000,
+}
 
 
 def parse_instrument(info: dict[str, Any]) -> Instrument:
@@ -143,7 +156,7 @@ async def fetch_klines(
         if oldest <= start_ms or len(batch) < KLINE_LIMIT:
             break
         cursor = oldest - 1
-    step = {"1": 60_000, "60": 3_600_000}.get(interval, 60_000)
+    step = _KLINE_STEP_MS.get(interval, 60_000)
     end_ms = int(end.timestamp() * 1000)
     return [rows[k] for k in sorted(rows) if start_ms <= k and k + step <= end_ms]
 

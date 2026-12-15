@@ -52,7 +52,6 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
 from enum import Enum
-from itertools import pairwise
 
 from orderflow.core.config import GexSettings
 from orderflow.core.models import OptionQuote
@@ -175,12 +174,15 @@ def find_zero_gamma(legs: Sequence[_Leg], spot: float, cfg: GexSettings) -> floa
     steps = round(cfg.profile_range_pct / cfg.profile_step_pct)
     grid = [spot * (1 + cfg.profile_step_pct * k) for k in range(-steps, steps + 1)]
     values = [total_gex(legs, x) for x in grid]
-    crossings = []
-    for (x0, v0), (x1, v1) in pairwise(zip(grid, values, strict=True)):
-        if v0 == 0:
-            crossings.append(x0)
-        elif v0 * v1 < 0:
-            crossings.append(x0 + (x1 - x0) * (-v0) / (v1 - v0))
+    crossings: list[float] = []
+    last_nz: tuple[float, float] | None = None
+    for x, v in zip(grid, values, strict=True):
+        if v == 0:
+            continue
+        if last_nz is not None and last_nz[1] * v < 0:
+            x0, v0 = last_nz
+            crossings.append(x0 + (x - x0) * (-v0) / (v - v0))
+        last_nz = (x, v)
     return min(crossings, key=lambda x: abs(x - spot)) if crossings else None
 
 

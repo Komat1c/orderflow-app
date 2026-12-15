@@ -40,7 +40,12 @@ def kline_to_trades(row: Sequence[Any], instrument: Instrument) -> list[Trade]:
     buy = Decimal(str(row[9]))
     sell = max(vol - buy, ZERO)
     half_buy, half_sell = buy / 2, sell / 2
-    if c >= o:
+    if buy == ZERO or sell == ZERO:
+        side = Side.BUY if buy > ZERO else Side.SELL
+        quarter = vol / 4
+        prices = (o, lo, h, c) if c >= o else (o, h, lo, c)
+        legs = [(px, quarter, side) for px in prices]
+    elif c >= o:
         legs = [
             (o, half_sell, Side.SELL),
             (lo, half_sell, Side.SELL),

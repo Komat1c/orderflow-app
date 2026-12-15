@@ -153,7 +153,11 @@ class BatchWriter:
                 if not rows:
                     continue
                 batch, self._buffers[table] = rows, []
-                await self._write(table, batch)
+                try:
+                    await self._write(table, batch)
+                except Exception:
+                    self._buffers[table] = batch + self._buffers[table]
+                    raise
                 self.rows_written += len(batch)
 
     async def _write(self, table: str, rows: list[tuple[Any, ...]]) -> None:

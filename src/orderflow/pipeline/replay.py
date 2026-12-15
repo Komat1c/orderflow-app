@@ -129,9 +129,11 @@ class HistoryBuilder:
             self.closed[label] = [b for b in bars if b.start >= start]
         self.session_bars = [b for b in self.session_bars if b.start >= start]
 
-    def _bars(self, label: str, now: datetime) -> list[Bar]:
+    def _bars(self, label: str, now: datetime, *, include_partial: bool = True) -> list[Bar]:
         b = self._builders[label]
         self.closed[label].extend(b.flush_until(now))
+        if not include_partial:
+            return list(self.closed[label])
         partial = b.partial(self.instrument.key)
         return self.closed[label] + ([partial] if partial else [])
 
@@ -151,13 +153,17 @@ class HistoryBuilder:
         c, e = bisect_left(opening_starts, session.start), bisect_left(opening_starts, session.end)
         return SessionData(session, self.profiles[d], tuple(tpo[a:b]), tuple(opening[c:e]))
 
-    def snapshot(self, now: datetime | None = None) -> Snapshot:
+    def snapshot(
+        self, now: datetime | None = None, *, closed_bars_only: bool = False
+    ) -> Snapshot:
         if self.last_trade is None:
             raise ValueError("no trades yet")
         now = now or self.last_trade.ts
         self.session_bars.extend(self._session_builder.flush_until(now))
         current_bar = self._session_builder.partial(self.instrument.key)
-        intraday = self._bars(self.s.scanner.intraday_interval, now)
+        intraday = self._bars(
+            self.s.scanner.intraday_interval, now, include_partial=not closed_bars_only
+        )
         tpo = self._bars(self.s.profile.tpo_period, now)
         opening = self._bars(self.s.amt.opening.bar_interval, now)
         today = self.calendar.session_date(now)
@@ -181,13 +187,16 @@ class HistoryBuilder:
             intraday=tuple(intraday),
         )
         self.footprint_bars.extend(self.footprint.flush_until(now))
-        fp_partial = self.footprint.partial()
-        footprint = (*self.footprint_bars, *((fp_partial,) if fp_partial else ()))
+        if closed_bars_only:
+            footprint: tuple[FootprintBar, ...] = tuple(self.footprint_bars)
+        else:
+            fp_partial = self.footprint.partial()
+            footprint = (*self.footprint_bars, *((fp_partial,) if fp_partial else ()))
         return Snapshot(
             history,
             build_completed,
             self._session_data(today, tpo, tpo_starts, opening, opening_starts),
-            tuple(footprint),
+            footprint,
         )
 
 

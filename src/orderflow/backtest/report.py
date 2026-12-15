@@ -8,7 +8,7 @@ import csv
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -183,11 +183,14 @@ def write_report(
     out_dir.mkdir(parents=True, exist_ok=True)
     bt, sc, p = settings.backtest, settings.scoring, settings.execution.paper
     cfg_stats = stats(configured, cal, first, last)
-    oos_res = PortfolioResult(
-        wf.folds[0].test.start_equity if wf.folds else configured.start_equity,
-        taken=wf.oos_taken,
-        equity_curve=[pt for f in wf.folds for pt in f.test.equity_curve],
-    )
+    oos_start = wf.folds[0].test.start_equity if wf.folds else configured.start_equity
+    oos_taken = sorted(wf.oos_taken, key=lambda t: t.candidate.exit_ts or t.candidate.signal_ts)
+    oos_curve: list[tuple[datetime, float]] = []
+    eq = oos_start
+    for t in oos_taken:
+        eq += t.pnl_usd
+        oos_curve.append((t.candidate.exit_ts or t.candidate.signal_ts, eq))
+    oos_res = PortfolioResult(oos_start, taken=oos_taken, equity_curve=oos_curve)
     oos_first = cal.session_date(wf.folds[0].test_start) if wf.folds else first
     oos_stats = stats(oos_res, cal, oos_first, last)
     ci = bootstrap_mean_ci([t.candidate.r for t in wf.oos_taken], bt.bootstrap_samples, bt.seed)
@@ -205,8 +208,11 @@ def write_report(
     )
 
     fold_rows = [{
-        "Fold": f.index, "Train from": f"{f.train_start:%Y-%m-%d}",
-        "Test": f"{f.test_start:%Y-%m-%d} → {f.test_end:%Y-%m-%d}",
+        "Fold": f.index, "Train from": cal.session_date(f.train_start).isoformat(),
+        "Test": (
+            f"{cal.session_date(f.test_start).isoformat()} → "
+            f"{cal.session_date(f.test_end - timedelta(microseconds=1)).isoformat()}"
+        ),
         "Chosen score / R:R": f"{f.chosen[0]} / {f.chosen[1]}", "How": f.chosen_from,
         "Train exp. (R)": "n/a" if f.train_expectancy is None else f"{f.train_expectancy:+.3f}",
         "Train trades": f.train_trades, "Test trades": len(f.test_rs),

@@ -64,10 +64,18 @@ def simulate_portfolio(
     day_start, day_count = equity, 0
     seq = 0
 
+    max_leverage = settings.execution.max_leverage
+
+    def roll_day(d: date) -> None:
+        nonlocal day, day_start, day_count
+        if day is None or d > day:
+            day, day_start, day_count = d, equity, 0
+
     def realise_until(ts: datetime | None) -> None:
         nonlocal equity
         while exits and (ts is None or exits[0][0] <= ts):
             ex_ts, _, c, risk_usd = heapq.heappop(exits)
+            roll_day(calendar.session_date(ex_ts))
             pnl = c.r * risk_usd
             equity += pnl
             open_by_symbol.pop(c.symbol, None)
@@ -77,12 +85,17 @@ def simulate_portfolio(
     def skip(reason: str) -> None:
         res.skipped[reason] = res.skipped.get(reason, 0) + 1
 
-    for c in sorted(select(cands, min_score, min_rr), key=lambda x: x.signal_ts):
-        assert c.entry_ts is not None and c.exit_ts is not None
+    ordered = sorted(
+        select(cands, min_score, min_rr),
+        key=lambda x: (x.entry_ts or x.signal_ts, x.signal_ts),
+    )
+    for c in ordered:
+        assert c.entry_ts is not None and c.exit_ts is not None and c.entry is not None
         realise_until(c.entry_ts)
-        d = calendar.session_date(c.entry_ts)
-        if d != day:
-            day, day_start, day_count = d, equity, 0
+        roll_day(calendar.session_date(c.entry_ts))
+        if equity <= 0:
+            skip("no equity")
+            continue
         if c.symbol in open_by_symbol:
             skip("already in a trade on the symbol")
             continue
@@ -96,6 +109,9 @@ def simulate_portfolio(
             skip("daily loss limit")
             continue
         risk_usd = equity * risk.risk_per_trade_pct / 100
+        if c.entry > 0 and c.risk_per_unit > 0:
+            max_risk_usd = equity * max_leverage * (c.risk_per_unit / c.entry)
+            risk_usd = min(risk_usd, max_risk_usd)
         open_by_symbol[c.symbol] = c
         day_count += 1
         seq += 1

@@ -121,7 +121,7 @@ def relative_volume(
     def volume(start: datetime, end: datetime) -> Decimal:
         lo = bisect_left(intraday, start, key=lambda b: b.start)
         hi = bisect_left(intraday, end, key=lambda b: b.start)
-        return sum((b.volume for b in intraday[lo:hi]), ZERO)
+        return sum((b.volume for b in intraday[lo:hi] if b.end <= end), ZERO)
 
     now_volume = volume(current.start, now)
     by_session = {s.session_date: volume(s.start, s.start + elapsed) for s in sessions}

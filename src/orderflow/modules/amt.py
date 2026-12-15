@@ -211,7 +211,7 @@ def profile_levels(
 
 def tails(tpo: TPOProfile) -> tuple[int, int]:
     """(upper, lower) count of single-TPO rows running in from each extreme."""
-    if tpo.periods < 2:
+    if tpo.periods < 2 or max((len(v) for v in tpo.rows.values()), default=0) < 2:
         return 0, 0
     hi, lo = tpo.high_row, tpo.low_row
     upper = 0

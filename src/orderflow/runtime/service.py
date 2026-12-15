@@ -148,7 +148,11 @@ class Runtime:
         if rel is None:
             return None
         p = Path(rel)
-        return str(p if p.is_absolute() else self.data_dir / p)
+        if p.is_absolute():
+            return str(p)
+        if len(p.parts) > 1 and p.parts[0] == self.data_dir.name:
+            return str(self.data_dir.joinpath(*p.parts[1:]))
+        return str(self.data_dir / p)
 
     # ------------------------------------------------------------------ start-up
 
@@ -249,7 +253,11 @@ class Runtime:
         icebergs = list(self.icebergs[sym].events) if self.feed.has_l2 else None
         currency = self.s.gex.symbols.get(sym)
         result = scan_and_analyze(
-            hb.snapshot(), self.s, self.cal, icebergs, self.gex.get(currency) if currency else None
+            hb.snapshot(closed_bars_only=True),
+            self.s,
+            self.cal,
+            icebergs,
+            self.gex.get(currency) if currency else None,
         )
         view.result = result
         if result is None:
@@ -455,8 +463,21 @@ class Runtime:
 
     async def _feed_loop(self) -> None:
         backoff = 5.0
+        first_run = True
         while True:
             try:
+                if not first_run:
+                    self.phase = "starting"
+                    for sym in list(self.builders):
+                        inst = self.instruments.get(sym)
+                        if inst is not None:
+                            self.builders[sym] = HistoryBuilder(inst, self.s, self.cal)
+                            self.icebergs[sym] = IcebergDetector(inst.key, self.s.iceberg)
+                            view = self.views[sym]
+                            view.live_since = None
+                            view.next_scan = None
+                            view.note = "reconnecting"
+                first_run = False
                 await self.feed.run(self.on_trade, self.on_book, self._warmed_up)
                 return
             except asyncio.CancelledError:

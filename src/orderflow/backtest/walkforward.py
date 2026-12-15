@@ -58,6 +58,15 @@ def _between(cands: Sequence[Candidate], start: datetime, end: datetime) -> list
     return [c for c in cands if start <= c.signal_ts < end]
 
 
+def _train_between(cands: Sequence[Candidate], start: datetime, end: datetime) -> list[Candidate]:
+    """Only trades whose outcome was already known before the test fold began."""
+    return [
+        c
+        for c in cands
+        if start <= c.signal_ts < end and c.exit_ts is not None and c.exit_ts <= end
+    ]
+
+
 def _expectancy(res: PortfolioResult) -> float | None:
     rs = [t.candidate.r for t in res.taken]
     return sum(rs) / len(rs) if rs else None
@@ -97,7 +106,7 @@ def walk_forward(
     equity = start_equity
     for i in range(1, k):
         train_start = edges[0] if bt.walk_forward is WalkForwardMode.ANCHORED else edges[i - 1]
-        train = _between(cands, train_start, edges[i])
+        train = _train_between(cands, train_start, edges[i])
         choice, e, n = _best(train, settings, cal, bt.min_trades_per_fold)
         chosen, origin = (
             (choice, "grid") if choice else (default, "default (too few training trades)")

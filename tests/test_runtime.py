@@ -66,7 +66,10 @@ def test_kline_to_trades_preserves_ohlc_volume_and_delta(btc: Instrument) -> Non
         "0",
         "0",
     ]
-    assert [t.aggressor for t in kline_to_trades(down, btc)] == [Side.SELL, Side.SELL]  # no buys
+    down_trades = kline_to_trades(down, btc)
+    assert [t.aggressor for t in down_trades] == [Side.SELL] * 4  # no buys; all 4 OHLC kept
+    assert [t.price for t in down_trades] == [D("100.0"), D("101.0"), D("97.0"), D("98.0")]
+    assert sum(t.size for t in down_trades) == D(4)
 
 
 def test_offline_instruments_file() -> None:

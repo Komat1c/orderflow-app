@@ -96,6 +96,7 @@ class BarBuilder:
         self.label = label
         self._bucket = bucket
         self._open: dict[str, _Acc] = {}
+        self._closed_until: dict[str, datetime] = {}
         self.late_trades = 0
 
     def _emit(self, key: str, acc: _Acc) -> Bar:
@@ -117,13 +118,17 @@ class BarBuilder:
     def on_trade(self, trade: Trade) -> list[Bar]:
         key = trade.instrument_key
         acc = self._open.get(key)
-        if acc is not None and trade.ts < acc.start:
+        closed_until = self._closed_until.get(key)
+        if (acc is not None and trade.ts < acc.start) or (
+            acc is None and closed_until is not None and trade.ts < closed_until
+        ):
             self.late_trades += 1
             log.debug("%s %s: late trade %s dropped", key, self.label, trade.trade_id)
             return []
         closed: list[Bar] = []
         if acc is not None and trade.ts >= acc.end:
             closed.append(self._emit(key, acc))
+            self._closed_until[key] = acc.end
             acc = None
         if acc is None:
             start, end = self._bucket(trade.ts)
@@ -137,6 +142,7 @@ class BarBuilder:
         for key, acc in list(self._open.items()):
             if acc.end <= now:
                 closed.append(self._emit(key, acc))
+                self._closed_until[key] = acc.end
                 del self._open[key]
         return closed
 

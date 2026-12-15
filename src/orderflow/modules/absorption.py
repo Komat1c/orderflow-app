@@ -123,7 +123,7 @@ def _match_iceberg(
     if icebergs is None:
         return None
     return any(
-        e.resting_side is side and low <= e.price <= high and start <= e.ts < until
+        e.resting_side is side and low <= e.price < high and start <= e.ts < until
         for e in icebergs
     )
 
@@ -294,6 +294,7 @@ class IcebergDetector:
         new: list[IcebergEvent] = []
         for side, best in ((Side.BUY, book.best_bid()), (Side.SELL, book.best_ask())):
             if best is None:
+                self._watch[side] = None
                 continue
             w = self._watch[side]
             if w is None or w.price != best.price:

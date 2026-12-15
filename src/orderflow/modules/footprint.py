@@ -167,6 +167,7 @@ class FootprintBuilder:
             cfg.large_trade_multiple, cfg.large_trade_ewma_alpha, cfg.large_trade_min_notional
         )
         self._acc: _Acc | None = None
+        self._closed_until: datetime | None = None
         self.late_trades = 0
 
     def set_row_ticks(self, row_ticks: int) -> None:
@@ -186,12 +187,15 @@ class FootprintBuilder:
     def on_trade(self, t: Trade) -> list[FootprintBar]:
         is_large = self._detector.check(t)
         a = self._acc
-        if a is not None and t.ts < a.start:
+        if (a is not None and t.ts < a.start) or (
+            a is None and self._closed_until is not None and t.ts < self._closed_until
+        ):
             self.late_trades += 1
             return []
         closed: list[FootprintBar] = []
         if a is not None and t.ts >= a.end:
             closed.append(self._freeze(a))
+            self._closed_until = a.end
             a = None
         if a is None:
             start, end = self._bucket(t.ts)
@@ -228,6 +232,7 @@ class FootprintBuilder:
     def flush_until(self, now: datetime) -> list[FootprintBar]:
         if self._acc is not None and self._acc.end <= now:
             bar = self._freeze(self._acc)
+            self._closed_until = self._acc.end
             self._acc = None
             return [bar]
         return []

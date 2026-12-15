@@ -14,6 +14,7 @@ Design notes
 
 from __future__ import annotations
 
+import itertools
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -60,6 +61,7 @@ def choose_row_ticks(
     return max(1, int(raw))
 
 
+_PROFILE_IDS = itertools.count(1)
 _MERGE_CACHE: dict[tuple[tuple[int, int], ...], VolumeProfile] = {}
 _MERGE_CACHE_SIZE = 64
 
@@ -68,6 +70,7 @@ class VolumeProfile:
     """Tick-resolution volume at price, split by aggressor side."""
 
     def __init__(self, tick_size: Decimal) -> None:
+        self._uid = next(_PROFILE_IDS)
         self.tick_size = tick_size
         self.buy: dict[int, Decimal] = defaultdict(Decimal)
         self.sell: dict[int, Decimal] = defaultdict(Decimal)
@@ -91,7 +94,7 @@ class VolumeProfile:
         scan but never change (the key includes each profile's version)."""
         if not profiles:
             raise ValueError("nothing to merge")
-        key = tuple((id(p), p.version) for p in profiles)
+        key = tuple((p._uid, p.version) for p in profiles)
         hit = _MERGE_CACHE.get(key)
         if hit is not None:
             return hit

@@ -174,7 +174,7 @@ def _absorption(result: ScanResult, cfg: ScoringSettings) -> tuple[float | None,
         return None, "no footprint data"
     ev = ab.latest_bid_absorption
     low = c.session_low if c.session_low is not None else c.last_price
-    if ev is None or ev.level_low - low > c.atr * Decimal(str(cfg.absorption_max_distance_atr)):
+    if ev is None or abs(ev.level_low - low) > c.atr * Decimal(str(cfg.absorption_max_distance_atr)):
         why = "no holding bid absorption near the low"
         if ab.broken_bid_absorptions:
             why += f" ({ab.broken_bid_absorptions} broken)"
