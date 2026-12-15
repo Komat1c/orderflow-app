@@ -43,6 +43,7 @@ from orderflow.modules.gex import GexResult, compute_gex
 from orderflow.modules.scoring import TradeSignal, log_decision, score_setup
 from orderflow.pipeline.replay import HistoryBuilder, ScanResult, scan_and_analyze
 from orderflow.runtime.feeds import BinanceFeed, BybitFeed, Feed, SyntheticFeed
+from orderflow.runtime.arena import StrategyArena
 from orderflow.runtime.notifier import TelegramNotifier
 from orderflow.runtime.screener import ScreenResult, screen
 
@@ -123,6 +124,8 @@ class Runtime:
         self.gex: dict[str, GexResult] = {}
         self.instruments: dict[str, Instrument] = {}
         self.engine: ExecutionEngine | None = None
+        self.arena: StrategyArena | None = None
+        self.candle_cache_path: Path | None = None
         self.paper: PaperBroker | None = None
         self.started: datetime | None = None
         self.phase = "starting"
@@ -177,6 +180,12 @@ class Runtime:
     # ------------------------------------------------------------------ start-up
 
     async def start(self) -> None:
+        cache_rel = getattr(self.s.runtime, 'candle_cache_path', '')
+        if cache_rel:
+            cp = self.data_path(cache_rel)
+            if cp:
+                self.candle_cache_path = Path(cp)
+                setattr(self.feed, 'candle_cache_path', self.candle_cache_path)
         self.instruments = await self.feed.load_instruments()
         store_path = self.data_path(self.s.execution.store_path) or ":memory:"
         store = StateStore(store_path)
@@ -206,6 +215,12 @@ class Runtime:
             on_event=self.emit,
         )
         report = await self.engine.start()
+        if getattr(self.s.runtime, 'arena_enabled', False):
+            self.arena = StrategyArena(
+                self.s, self.data_dir, self.config_dir, self.instruments,
+                self.cal, news, clock=self.now,
+            )
+            await self.arena.start()
         self.started = self.now()
         self.emit("runtime_started", {
             "mode": self.s.app.mode.value, "feed": self.s.runtime.feed.value,
@@ -249,6 +264,8 @@ class Runtime:
         self.icebergs[sym].on_trade(trade)
         if self.paper is not None:
             await self.paper.on_trade(trade)
+        if self.arena is not None:
+            await self.arena.on_trade(trade)
         if view.next_scan is None:
             view.next_scan = trade.ts - (trade.ts - _EPOCH) % self._step + self._step
         elif trade.ts >= view.next_scan:
@@ -283,6 +300,8 @@ class Runtime:
         if result is None:
             view.signal, view.note = None, "not at a 3D/7D low"
             return
+        if self.arena is not None:
+            await self.arena.on_scan(sym, result, view.live_since)
         signal = score_setup(result, self.s)
         view.signal = signal
         view.note = signal.decision.value
@@ -298,7 +317,8 @@ class Runtime:
         if any(a.symbol == sym for a in self.approvals.values()):
             return
         live_for = (self.now() - view.live_since) if view.live_since else timedelta(0)
-        if live_for < timedelta(minutes=self.s.runtime.min_live_minutes):
+        fast_start = bool(getattr(self.s.runtime, 'fast_start_from_cache', False))
+        if not fast_start and live_for < timedelta(minutes=self.s.runtime.min_live_minutes):
             minutes = int(live_for.total_seconds() // 60)
             need = self.s.runtime.min_live_minutes
             self._refused(sym, [f"order-flow warm-up: {minutes}/{need} min of live data"])
@@ -388,6 +408,8 @@ class Runtime:
             if self.phase == "running":
                 try:
                     await self.engine.on_tick()
+                    if self.arena is not None:
+                        await self.arena.on_tick()
                 except Exception as exc:  # noqa: BLE001 - never crash TaskGroup on transient error
                     log.warning("on_tick failed: %s", exc)
             now = self.now()
@@ -563,3 +585,5 @@ class Runtime:
         finally:
             if self.engine is not None:
                 self.engine.store.close()
+            if self.arena is not None:
+                self.arena.close()

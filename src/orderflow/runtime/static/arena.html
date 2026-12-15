@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Orderflow Arena &amp; No-Cheat Backtest</title>
+<style>
+  :root {
+    --bg: #0f172a; --card: #1e293b; --border: #334155;
+    --text: #f8fafc; --muted: #94a3b8; --green: #22c55e; --red: #ef4444; --accent: #38bdf8;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); padding: 14px; }
+  h1 { font-size: 1.25rem; margin: 0 0 12px; display: flex; justify-content: space-between; align-items: center; }
+  h2 { font-size: 1rem; margin: 0 0 10px; color: var(--accent); }
+  a.back { color: var(--accent); text-decoration: none; font-size: 0.9rem; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px; margin-bottom: 14px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+  button { background: var(--accent); color: #0f172a; border: none; border-radius: 6px; padding: 8px 12px; font-weight: 600; cursor: pointer; }
+  button.secondary { background: #334155; color: var(--text); }
+  button.off { background: #475569; color: #cbd5e1; }
+  input { background: #0f172a; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px; }
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+  th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  th { color: var(--muted); font-weight: 600; }
+  .pos { color: var(--green); font-weight: 600; }
+  .neg { color: var(--red); font-weight: 600; }
+  .badge { display: inline-block; padding: 2px 6px; border-radius: 4px; font-size: 0.72rem; background: #0ea5e9; color: #0f172a; font-weight: 700; margin-left: 4px; }
+  .status { font-size: 0.85rem; color: var(--muted); margin-top: 6px; }
+</style>
+</head>
+<body>
+<h1>
+  <span>Strategy Arena &amp; Backtest</span>
+  <a class="back" href="/">← Dashboard</a>
+</h1>
+
+<div class="card">
+  <h2>1. Multi-Strategy Live Arena</h2>
+  <div class="row">
+    <button onclick="loadArena()">Refresh Stats</button>
+    <span id="bestBadge" class="status"></span>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Strategy</th><th>Active</th><th>Trades</th><th>Open</th><th>Win %</th>
+          <th>Exp (R)</th><th>PF</th><th>Total P&amp;L</th><th>Max DD</th><th>Reset</th>
+        </tr>
+      </thead>
+      <tbody id="arenaBody"><tr><td colspan="10">Loading...</td></tr></tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card">
+  <h2>2. Local Candle History Cache (Instant Start)</h2>
+  <div class="row">
+    <input id="dlSymbols" value="BTCUSDT,ETHUSDT,SOLUSDT" size="22" />
+    <input id="dlDays" type="number" value="30" min="2" max="60" style="width:70px" />
+    <button onclick="downloadCache()">Download Candles</button>
+    <button class="secondary" onclick="loadCache()">Refresh Cache</button>
+  </div>
+  <div id="cacheStatus" class="status"></div>
+</div>
+
+<div class="card">
+  <h2>3. No-Cheating Multi-Strategy Backtest</h2>
+  <div class="row">
+    <input id="btSymbols" value="BTCUSDT,ETHUSDT,SOLUSDT" size="22" />
+    <input id="btDays" type="number" value="21" min="5" max="60" style="width:70px" />
+    <label style="font-size:0.85rem"><input id="btDemo" type="checkbox" /> Demo data</label>
+    <button onclick="runBacktest()">Run Anti-Cheat Backtest</button>
+  </div>
+  <div id="btAudit" class="status"></div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Strategy</th><th>OOS Trades</th><th>Win %</th><th>Exp (R)</th>
+          <th>PF (1x)</th><th>PF (2x)</th><th>Net P&amp;L</th><th>MC 95% DD</th><th>2x Pass</th>
+        </tr>
+      </thead>
+      <tbody id="btBody"><tr><td colspan="9">Click "Run Anti-Cheat Backtest" to compare all strategies.</td></tr></tbody>
+    </table>
+  </div>
+</div>
+
+<script>
+const tok = new URLSearchParams(location.hash.replace(/^#/, "")).get("token") || new URLSearchParams(location.search).get("token") || sessionStorage.getItem("orderflow_token") || localStorage.getItem("orderflow_token") || "";
+if (tok) { try { sessionStorage.setItem("orderflow_token", tok); } catch (e) {} const b = document.querySelector("a.back"); if (b) b.href = "/#token=" + encodeURIComponent(tok); }
+const headers = () => Object.assign({"Content-Type": "application/json"}, tok ? {"Authorization": "Bearer " + tok} : {});
+async function api(url, opts = {}) {
+  const res = await fetch(url, Object.assign({headers: headers()}, opts));
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+function pnlCls(v) { return v > 0 ? "pos" : (v < 0 ? "neg" : ""); }
+
+async function loadArena() {
+  try {
+    const d = await api("/api/arena");
+    document.getElementById("bestBadge").textContent = d.recommended_best ? ("Best Live: " + d.recommended_best) : "Collecting live trades...";
+    const rows = (d.strategies || []).map(s => `
+      <tr>
+        <td>${s.label}${s.is_primary ? '<span class="badge">LIVE</span>' : ''}</td>
+        <td><button class="${s.enabled ? '' : 'off'}" onclick="toggleStrat('${s.strategy}', ${!s.enabled})">${s.enabled ? 'ON' : 'OFF'}</button></td>
+        <td>${s.trades}</td>
+        <td>${s.open_trades}</td>
+        <td>${s.win_rate_pct}%</td>
+        <td class="${pnlCls(s.expectancy_r)}">${s.expectancy_r >= 0 ? '+' : ''}${s.expectancy_r}R</td>
+        <td>${s.profit_factor === null ? 'n/a' : s.profit_factor}</td>
+        <td class="${pnlCls(s.total_pnl)}">$${s.total_pnl >= 0 ? '+' : ''}${s.total_pnl}</td>
+        <td>${s.max_drawdown_pct}%</td>
+        <td><button class="secondary" onclick="resetStrat('${s.strategy}')">Reset</button></td>
+      </tr>`).join("");
+    document.getElementById("arenaBody").innerHTML = rows || '<tr><td colspan="10">No strategies loaded.</td></tr>';
+  } catch (e) {
+    document.getElementById("arenaBody").innerHTML = '<tr><td colspan="10">' + e.message + '</td></tr>';
+  }
+}
+
+async function toggleStrat(strategy, enabled) {
+  await api("/api/arena/toggle", {method: "POST", body: JSON.stringify({strategy, enabled})});
+  loadArena();
+}
+async function resetStrat(strategy) {
+  await api("/api/arena/reset", {method: "POST", body: JSON.stringify({strategy})});
+  loadArena();
+}
+
+async function loadCache() {
+  try {
+    const d = await api("/api/cache/status");
+    const items = (d.series || []).map(x => `${x.symbol} (${x.venue}): ${x.candles} candles (~${x.days}d)`).join(" | ");
+    document.getElementById("cacheStatus").textContent = items || "Cache is empty. Tap Download Candles to pre-fetch.";
+  } catch (e) {
+    document.getElementById("cacheStatus").textContent = "Cache error: " + e.message;
+  }
+}
+
+async function downloadCache() {
+  document.getElementById("cacheStatus").textContent = "Downloading 1m candles into SQLite...";
+  try {
+    const syms = document.getElementById("dlSymbols").value.split(",").map(s => s.trim()).filter(Boolean);
+    const days = parseInt(document.getElementById("dlDays").value || "30", 10);
+    await api("/api/cache/download", {method: "POST", body: JSON.stringify({symbols: syms, days})});
+    await loadCache();
+  } catch (e) {
+    document.getElementById("cacheStatus").textContent = "Download failed: " + e.message;
+  }
+}
+
+async function runBacktest() {
+  document.getElementById("btAudit").textContent = "Running causal walk-forward + 2x cost stress + causality mutation audit...";
+  try {
+    const syms = document.getElementById("btSymbols").value.split(",").map(s => s.trim()).filter(Boolean);
+    const days = parseInt(document.getElementById("btDays").value || "21", 10);
+    const demo = document.getElementById("btDemo").checked;
+    const d = await api("/api/backtest/run", {method: "POST", body: JSON.stringify({symbols: syms, days, demo})});
+    const ok = d.causality_audit && d.causality_audit.passed;
+    document.getElementById("btAudit").textContent = `Causality Audit: ${ok ? 'PASS' : 'FAIL'} (${d.causality_audit.checked_signals} signals checked) | Corrupt candles dropped: ${d.dropped_corrupt_candles}`;
+    const rows = (d.strategies || []).map(r => `
+      <tr>
+        <td>${r.label}</td>
+        <td>${r.oos_trades}</td>
+        <td>${r.oos_win_rate_pct}%</td>
+        <td class="${pnlCls(r.oos_expectancy_r)}">${r.oos_expectancy_r >= 0 ? '+' : ''}${r.oos_expectancy_r}R</td>
+        <td>${r.oos_profit_factor === null ? 'n/a' : r.oos_profit_factor}</td>
+        <td>${r.stress_2x_pf === null ? 'n/a' : r.stress_2x_pf}</td>
+        <td class="${pnlCls(r.oos_net_pnl)}">$${r.oos_net_pnl >= 0 ? '+' : ''}${r.oos_net_pnl}</td>
+        <td>${r.mc_dd_95_pct}%</td>
+        <td class="${r.survived_2x_stress ? 'pos' : 'neg'}">${r.survived_2x_stress ? 'PASS' : 'FAIL'}</td>
+      </tr>`).join("");
+    document.getElementById("btBody").innerHTML = rows || '<tr><td colspan="9">No OOS trades generated.</td></tr>';
+  } catch (e) {
+    document.getElementById("btAudit").textContent = "Backtest failed: " + e.message;
+  }
+}
+
+loadArena();
+loadCache();
+</script>
+</body>
+</html>

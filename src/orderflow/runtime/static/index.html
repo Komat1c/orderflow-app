@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+<script>try{const t=new URLSearchParams(location.hash.slice(1)).get("token");if(t)sessionStorage.setItem("orderflow_token",t);}catch(e){}</script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
@@ -84,7 +85,7 @@
   <button data-tab="trades">Trades</button>
   <button data-tab="pnl">P&amp;L</button>
   <button data-tab="control">Control</button>
-</nav>
+ <a href="/arena" onclick="const t=sessionStorage.getItem('orderflow_token');if(t)this.href='/arena#token='+encodeURIComponent(t);" style="margin-left:8px;padding:4px 8px;border-radius:6px;background:#38bdf8;color:#0f172a;font-weight:700;text-decoration:none;font-size:12px">Arena</a></nav>
 
 <dialog id="detail"><div id="detailbody"></div><form method="dialog"><button>Close</button></form></dialog>
 <div id="toast" hidden></div>

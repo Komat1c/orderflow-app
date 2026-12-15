@@ -111,7 +111,7 @@ class BybitFeed(Feed):
                 end = datetime.now(UTC).replace(second=0, microsecond=0)
                 start = end - timedelta(days=self.s.runtime.warmup_days)
                 async with self.client() as c:
-                    rows = await fetch_klines(c, sym, "1", start, end)
+                    rows = await _fetch_bybit_cached(self, c, sym, start, end, fetch_klines)
                 for t in klines_to_trades([kline_row_to_binance_layout(r) for r in rows], inst):
                     await self._on_trade(t, False)
                 # Keep buffering while draining so newly arriving trades stay strictly ordered.
@@ -186,7 +186,7 @@ class BinanceFeed(Feed):
                 base_url=self.s.data.binance_usdm.rest_base_url, timeout=self.s.data.http_timeout_s
             ) as client:
                 for sym in self.symbols:
-                    rows = await fetch_klines(client, sym, start, end)
+                    rows = await _fetch_binance_cached(self, client, sym, start, end, fetch_klines)
                     for t in klines_to_trades(rows, self.instruments[sym]):
                         await on_trade(t, False)
             while buffer:  # drain atomically so trades arriving during awaits are never lost
@@ -291,3 +291,18 @@ class SyntheticFeed(Feed):
                 await asyncio.sleep(step / max(len(self.symbols), 1))
             elif i == 0 and t.ts.minute == 0 and t.ts.second == 0:
                 await asyncio.sleep(0)  # let the API answer during the fast warm-up
+
+async def _fetch_bybit_cached(feed, client, sym, start, end, fetcher):
+    cache_p = getattr(feed, 'candle_cache_path', None)
+    if cache_p is not None:
+        from orderflow.storage.candle_cache import sync_bybit_klines
+        return await sync_bybit_klines(cache_p, client, sym, start, end, fetcher=fetcher)
+    return await fetcher(client, sym, '1', start, end)
+
+
+async def _fetch_binance_cached(feed, client, sym, start, end, fetcher):
+    cache_p = getattr(feed, 'candle_cache_path', None)
+    if cache_p is not None:
+        from orderflow.storage.candle_cache import sync_binance_klines
+        return await sync_binance_klines(cache_p, client, sym, start, end, fetcher=fetcher)
+    return await fetcher(client, sym, start, end)

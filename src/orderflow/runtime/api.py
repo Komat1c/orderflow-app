@@ -228,7 +228,7 @@ class Api:
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
-            status, ctype, body = await asyncio.wait_for(self._dispatch(reader), timeout=10.0)
+            status, ctype, body = await self._dispatch(reader)
         except TimeoutError:
             status, ctype, body = 408, "application/json", dumps({"error": "request timeout"})
         except Exception as exc:  # the dashboard shows the reason (token-protected, localhost)
@@ -248,14 +248,14 @@ class Api:
             writer.close()
 
     async def _dispatch(self, reader: asyncio.StreamReader) -> tuple[int, str, bytes]:
-        request_line = (await reader.readline()).decode("latin-1").strip()
+        request_line = (await asyncio.wait_for(reader.readline(), timeout=10.0)).decode("latin-1").strip()
         req_parts = request_line.split(" ")
         if len(req_parts) < 2:
             return 400, "text/plain", b"bad request"
         method, target = req_parts[0], req_parts[1]
         headers: dict[str, str] = {}
         while True:
-            line = (await reader.readline()).decode("latin-1")
+            line = (await asyncio.wait_for(reader.readline(), timeout=10.0)).decode("latin-1")
             if line in ("\r\n", "\n", ""):
                 break
             k, _, v = line.partition(":")
@@ -268,7 +268,7 @@ class Api:
             return 400, "application/json", dumps({"error": "invalid content-length"})
         if length > MAX_BODY:
             return 413, "text/plain", b"too large"
-        raw = await reader.readexactly(length) if length else b""
+        raw = await asyncio.wait_for(reader.readexactly(length), timeout=10.0) if length else b""
         url = urlsplit(target)
         path = unquote(url.path)
         if not path.startswith("/api/"):
@@ -293,7 +293,8 @@ class Api:
             payload = parsed
         else:
             payload = {}
-        return await self._route(method, path, query, payload)
+        route_timeout = 300.0 if path in ("/api/cache/download", "/api/backtest/run") else 10.0
+        return await asyncio.wait_for(self._route(method, path, query, payload), timeout=route_timeout)
 
     async def _route(
         self, method: str, path: str, query: dict[str, list[str]], payload: dict[str, Any]
@@ -331,8 +332,51 @@ class Api:
                 return ok(events_view(rt))
             if parts == ["universe"]:
                 return ok(universe_view(rt))
+            if parts == ["arena"]:
+                from orderflow.runtime.arena_api import get_arena_payload
+                return ok(get_arena_payload(rt))
+            if parts == ["cache", "status"]:
+                from orderflow.runtime.arena_api import get_cache_status
+                return ok(get_cache_status(rt))
             return bad("not found", 404)
-        if method != "POST" or eng is None:
+        if method != "POST":
+            return bad("method not allowed", 405)
+        if parts == ["arena", "toggle"]:
+            from orderflow.runtime.arena_api import toggle_arena_strategy
+            return ok(
+                toggle_arena_strategy(
+                    rt, str(payload.get("strategy", "")), bool(payload.get("enabled", True))
+                )
+            )
+        if parts == ["arena", "reset"]:
+            from orderflow.runtime.arena_api import reset_arena_strategy
+            return ok(await reset_arena_strategy(rt, str(payload.get("strategy", ""))))
+        if parts == ["cache", "download"]:
+            from orderflow.runtime.arena_api import trigger_cache_download
+            syms = payload.get("symbols")
+            if syms is not None and not isinstance(syms, list):
+                return bad("symbols must be a list")
+            try:
+                days = int(payload.get("days", 30))
+            except (TypeError, ValueError):
+                return bad("days must be an integer")
+            return ok(await trigger_cache_download(rt, syms, days))
+        if parts == ["backtest", "run"]:
+            from orderflow.runtime.arena_api import run_backtest_payload
+            syms = payload.get("symbols")
+            if syms is not None and not isinstance(syms, list):
+                return bad("symbols must be a list")
+            strats = payload.get("strategies")
+            if strats is not None and not isinstance(strats, list):
+                return bad("strategies must be a list")
+            try:
+                days = int(payload.get("days", 21))
+            except (TypeError, ValueError):
+                return bad("days must be an integer")
+            return ok(
+                await run_backtest_payload(rt, syms, days, strats, bool(payload.get("demo", False)))
+            )
+        if eng is None:
             return bad("method not allowed", 405)
         if parts == ["kill"]:
             await eng.engage_kill_switch(str(payload.get("reason", "manual (app)")))
@@ -357,7 +401,12 @@ class Api:
         return bad("not found", 404)
 
     def _static(self, path: str) -> tuple[int, str, bytes]:
-        rel = "index.html" if path in ("", "/") else path.lstrip("/")
+        if path in ("", "/"):
+            rel = "index.html"
+        elif path in ("/arena", "/arena/"):
+            rel = "arena.html"
+        else:
+            rel = path.lstrip("/")
         target = (STATIC_DIR / rel).resolve()
         if STATIC_DIR.resolve() not in target.parents or not target.is_file():
             return 404, "text/plain", b"not found"

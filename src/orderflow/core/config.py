@@ -653,6 +653,11 @@ class RuntimeSettings(_Strict):
     account_history_days: Annotated[int, Field(ge=1, le=365)] = 30
     account_history_refresh_s: Positive = 120.0
     account_match_window_s: Positive = 120.0
+    candle_cache_path: str = "data/candles.sqlite"
+    fast_start_from_cache: bool = False
+    arena_enabled: bool = True
+    arena_strategies: list[str] | None = None
+    arena_starting_balance: Positive = 10000.0
 
 
 class AlertSettings(_Strict):
@@ -681,6 +686,9 @@ class BacktestSettings(_Strict):
     min_trades_for_verdict: PositiveInt
     bootstrap_samples: Annotated[int, Field(ge=100)]
     seed: int
+    embargo_minutes: Annotated[int, Field(ge=0)] = 60
+    cost_stress_multiplier: Annotated[float, Field(ge=1.0, le=5.0)] = 2.0
+    auto_gate_min_pf: Annotated[float, Field(ge=0.0)] = 1.0
 
     @model_validator(mode="after")
     def _grid(self) -> BacktestSettings:
