@@ -58,6 +58,7 @@ from orderflow.modules.scanner import SweepTag, WindowResult
 from orderflow.pipeline.replay import ScanResult
 
 log = logging.getLogger("orderflow.decisions")
+_THRESHOLD_PREFIXES = ("R:R ", "coverage ", "score ")
 
 
 class Decision(str, Enum):
@@ -92,6 +93,8 @@ class TradeSignal:
     rr: float | None
     reasons: tuple[str, ...]
     rejections: tuple[str, ...]
+    # Hard vetoes only (structure), excluding score / R:R / coverage thresholds.
+    vetoes: tuple[str, ...] = ()
 
     @property
     def accepted(self) -> bool:
@@ -386,6 +389,7 @@ def score_setup(result: ScanResult, settings: Settings) -> TradeSignal:
         rr=rr,
         reasons=tuple(reasons),
         rejections=tuple(rejections),
+        vetoes=tuple(r for r in rejections if not r.startswith(_THRESHOLD_PREFIXES)),
     )
 
 

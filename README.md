@@ -65,6 +65,43 @@ exchange. Live Bybit trading uses v5 conditional market orders for stops
 and **has not yet run against Bybit**, so use the testnet first. Note that testnet
 prices differ from the real market, which the signals are computed from.
 
+## Backtesting (module 10)
+
+**From the phone:** GitHub app or website → the repository → *Actions* → *Backtest* →
+*Run workflow*. Choose the symbols (any Binance USD-M perpetual) and how many days. When it
+finishes (roughly 20–90 minutes, depending on how many days and symbols), open
+`reports/LATEST.md` in the repository; every run also keeps its own folder under `reports/`.
+
+**On a computer:**
+
+```bash
+python -m orderflow.backtest --symbols BTCUSDT,ETHUSDT --days 60 --download --jobs 4
+python -m orderflow.backtest --demo        # synthetic, offline: checks the pipeline only
+```
+
+How it works:
+
+1. Daily `aggTrades` archives are downloaded one day at a time from data.binance.vision.
+   Prints at the same price and aggressor side are merged per second (`backtest.compression_ms`),
+   cached as small files, and the raw archive is deleted.
+2. Every 5-minute bar runs the **same code as the live bot**: scanner, auction context,
+   volume nodes, footprint, absorption, exhaustion and scoring. Every setup with score ≥
+   `backtest.study_min_score` and R:R ≥ `study_min_rr` that passes the hard vetoes is
+   simulated tick by tick, using the paper-broker cost model: slippage, taker/maker fees,
+   limit targets only when traded through, and breakeven after target 1.
+3. The portfolio rules of the live risk engine are then applied in time order: % risk per
+   trade on current equity, max open, max per day, daily loss limit, one trade per symbol.
+4. **Walk-forward:** the period is cut into `backtest.folds` folds. For each fold, the best
+   (min_score, min_rr) pair is chosen on the earlier data only and then applied to that fold.
+   The joined test folds are the out-of-sample result, shown next to the hindsight-best one.
+5. The report gives a verdict based on the out-of-sample trades and a bootstrap 95%
+   interval: *not enough evidence*, *no edge*, *positive but not significant*, or *positive
+   edge*. It also has warnings, breakdowns by setup type, an equity curve and CSVs of every
+   trade.
+
+What the backtest cannot see: order-book history (so no iceberg confirmation) and Deribit
+GEX history (the gamma component is left out and its weight redistributed). Both are used live.
+
 ## Why there is no pydantic
 
 pydantic's core is a compiled Rust extension that does not package reliably for Android, so
@@ -97,6 +134,8 @@ the same behaviour. Every dependency is pure Python.
 | `src/orderflow/execution/` | **Module 9:** engine (brackets, partial fills, breakeven, kill switch, reconciliation), risk gates and sizing, paper broker, live Binance broker, SQLite state |
 | `src/orderflow/tools/paper_replay.py` | CLI: paper-trade a replayed trade stream through modules 1-9 |
 | `src/orderflow/runtime/` | Always-on runtime: feeds (Binance with candle warm-up, synthetic demo), scan scheduler, approvals, Telegram, local API, dashboard |
+| `src/orderflow/backtest/` | **Module 10:** backtest on real Binance aggTrades: tick-by-tick bracket simulation, portfolio risk rules, walk-forward, report |
+| `.github/workflows/backtest.yml` | Runs a backtest on GitHub and commits the report to `reports/` |
 | `android/` | Android app (Kotlin + Chaquopy): foreground service, WebView, settings |
 | `.github/workflows/android.yml` | CI: tests, APK build, release |
 | `config/news_calendar.yaml` | High-impact events that block new trades (you maintain it) |
@@ -254,7 +293,7 @@ python -m orderflow.tools.gex_snapshot --currency BTC --save data/gex/BTC.json
   Check the Binance and Bybit endpoint URLs in `settings.yaml` against current docs.
 * Bybit instrument metadata loading is not wired in yet (Binance first).
 * Book persistence stores periodic top-N snapshots, not every diff.
-* Modules 1 and 2 have only been run on synthetic data. The synthetic generator checks the
-  wiring and the labels; it says nothing about whether the setups have an edge.
+* A backtest result is only as good as its out-of-sample section. Do not keep re-running
+  with new thresholds on the same period until it looks good: that is curve fitting.
 * Instrument metadata in `config/instruments.yaml` is for offline runs; verify it against
   Binance exchangeInfo.

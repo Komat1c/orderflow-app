@@ -222,3 +222,12 @@ def test_config_guards() -> None:
     ):
         with pytest.raises(ValidationError):
             ScoringSettings.model_validate({**raw, **bad})
+
+
+def test_vetoes_exclude_threshold_misses(base: ScanResult) -> None:
+    s = score_setup(base, S)
+    assert s.rejections and s.vetoes == ()  # only the score threshold failed
+    w = max(base.candidate.windows, key=lambda x: x.sessions)
+    below = replace(base.candidate, windows=(replace(w, reclaimed=False, sweep=SweepTag.PENDING),))
+    v = score_setup(replace(base, candidate=below), S).vetoes
+    assert len(v) == 1 and "still below" in v[0]

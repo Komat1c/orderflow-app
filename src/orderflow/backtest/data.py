@@ -1,0 +1,175 @@
+"""Historical tick data for backtests.
+
+Source: Binance USD-M futures daily ``aggTrades`` archives (free), e.g.
+``https://data.binance.vision/data/futures/um/daily/aggTrades/BTCUSDT/BTCUSDT-aggTrades-2026-11-01.zip``.
+Each row: agg_trade_id, price, quantity, first_trade_id, last_trade_id, transact_time (ms),
+is_buyer_maker. Every row carries the aggressor side, which the footprint needs.
+
+Speed: a busy symbol has millions of rows per day. :func:`load_trades` optionally merges
+prints with the same price and aggressor side inside a ``compression_ms`` window (one
+second by default) before building ``Trade`` objects. Volume at price, delta and every
+high/low are preserved exactly; only the order of prints *within* the window is coarsened.
+"""
+
+from __future__ import annotations
+
+import csv
+import gzip
+import io
+import logging
+import zipfile
+from collections.abc import Iterable, Iterator
+from datetime import date, timedelta
+from decimal import Decimal
+from pathlib import Path
+
+import httpx
+
+from orderflow.core.models import Instrument, Side, Trade, ms_to_utc
+
+log = logging.getLogger(__name__)
+
+
+def day_file(data_dir: Path, symbol: str, d: date) -> Path:
+    return data_dir / symbol / f"{symbol}-aggTrades-{d.isoformat()}.zip"
+
+
+def days(first: date, last: date) -> list[date]:
+    return [first + timedelta(days=i) for i in range((last - first).days + 1)]
+
+
+def compact_file(data_dir: Path, symbol: str, d: date, compression_ms: int) -> Path:
+    return data_dir / "compact" / symbol / f"{symbol}-{d.isoformat()}-{compression_ms}ms.csv.gz"
+
+
+def fetch_day(client: httpx.Client, base_url: str, path: Path, symbol: str) -> bool:
+    """Stream one daily archive to disk. False when Binance has not published it (404)."""
+    url = f"{base_url}/{symbol}/{path.name}"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".part")
+    with client.stream("GET", url) as resp:
+        if resp.status_code == 404:
+            log.warning("%s: not published (%s)", path.name, url)
+            return False
+        resp.raise_for_status()
+        with tmp.open("wb") as fh:
+            for chunk in resp.iter_bytes(1 << 20):
+                fh.write(chunk)
+    tmp.rename(path)
+    log.info("downloaded %s (%.1f MB)", path.name, path.stat().st_size / 1e6)
+    return True
+
+
+def stream_trades(
+    data_dir: Path,
+    base_url: str,
+    instrument: Instrument,
+    first: date,
+    last: date,
+    compression_ms: int,
+    download: bool,
+    keep_raw: bool = False,
+    timeout_s: float = 300.0,
+) -> Iterator[Trade]:
+    """Trades for ``first..last`` one day at a time, using little disk.
+
+    Each day is read from a small gzip cache of already-merged prints if present; otherwise
+    the raw archive is used (downloaded first when ``download``), merged, written to the
+    cache, and deleted unless ``keep_raw``. Missing days are skipped with a warning.
+    """  # fmt: skip
+    sym = instrument.symbol
+    client = httpx.Client(timeout=timeout_s, follow_redirects=True) if download else None
+    seq = 0
+    try:
+        for d in days(first, last):
+            cache = compact_file(data_dir, sym, d, compression_ms)
+            if not cache.exists():
+                raw = day_file(data_dir, sym, d)
+                if not raw.exists() and not (client and fetch_day(client, base_url, raw, sym)):
+                    log.warning("%s %s: no data, day skipped", sym, d)
+                    continue
+                cache.parent.mkdir(parents=True, exist_ok=True)
+                tmp = cache.with_suffix(".part")
+                with gzip.open(tmp, "wt", encoding="utf-8", newline="") as fh:
+                    w = csv.writer(fh)
+                    for t in load_trades([raw], instrument, compression_ms):
+                        w.writerow(
+                            [round(t.ts.timestamp() * 1000), t.price, t.size, t.aggressor.value]
+                        )
+                tmp.rename(cache)
+                if not keep_raw:
+                    raw.unlink()
+            with gzip.open(cache, "rt", encoding="utf-8", newline="") as fh:
+                for row in csv.reader(fh):
+                    seq += 1
+                    yield Trade(instrument.key, ms_to_utc(int(row[0])), Decimal(row[1]),
+                                Decimal(row[2]), Side(row[3]), str(seq))  # fmt: skip
+    finally:
+        if client:
+            client.close()
+
+
+def _rows(path: Path) -> Iterator[list[str]]:
+    with zipfile.ZipFile(path) as zf:
+        names = [n for n in zf.namelist() if n.endswith(".csv")]
+        with zf.open(names[0]) as raw:
+            for row in csv.reader(io.TextIOWrapper(raw, "utf-8")):
+                if row and row[0][:1].isdigit():
+                    yield row
+
+
+def load_trades(
+    files: Iterable[Path], instrument: Instrument, compression_ms: int
+) -> Iterator[Trade]:
+    """Trades from daily archives in order, optionally merged per window/price/side."""
+    key = instrument.key
+    seq = 0
+    for path in files:
+        bucket: dict[tuple[str, bool], list[float | int]] = {}
+        window = -1
+        for row in _rows(path):
+            ts = int(row[5])
+            maker = row[6].strip().lower() in ("true", "1")
+            if compression_ms <= 0:
+                seq += 1
+                yield Trade(
+                    key,
+                    ms_to_utc(ts),
+                    Decimal(row[1]),
+                    Decimal(row[2]),
+                    Side.SELL if maker else Side.BUY,
+                    str(seq),
+                )
+                continue
+            w = ts // compression_ms
+            if w != window:
+                yield from _flush(bucket, key, seq)
+                seq += len(bucket)
+                bucket = {}
+                window = w
+            k = (row[1], maker)
+            acc = bucket.get(k)
+            if acc is None:
+                bucket[k] = [ts, float(row[2])]
+            else:
+                acc[1] += float(row[2])
+        yield from _flush(bucket, key, seq)
+        seq += len(bucket)
+
+
+def _flush(
+    bucket: dict[tuple[str, bool], list[float | int]], key: str, seq: int
+) -> Iterator[Trade]:
+    for i, ((price, maker), (ts, qty)) in enumerate(
+        sorted(bucket.items(), key=lambda kv: kv[1][0])
+    ):
+        size = Decimal(repr(round(float(qty), 8)))
+        if size > 0:
+            yield Trade(
+                key,
+                ms_to_utc(int(ts)),
+                Decimal(price),
+                size,
+                Side.SELL if maker else Side.BUY,
+                str(seq + i),
+            )

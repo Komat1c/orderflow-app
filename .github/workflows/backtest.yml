@@ -1,0 +1,85 @@
+name: Backtest
+
+# Run from the GitHub app or website: Actions -> Backtest -> Run workflow.
+# Downloads Binance USD-M aggTrades (data.binance.vision), replays them through the same
+# analysis code as the bot, and commits the report to reports/ (readable on the phone).
+
+on:
+  workflow_dispatch:
+    inputs:
+      symbols:
+        description: "Binance USD-M symbols, comma separated"
+        default: "BTCUSDT,ETHUSDT,SOLUSDT"
+      days:
+        description: "Days to evaluate, ending yesterday (ignored if start is set)"
+        default: "60"
+      start:
+        description: "Optional first day, YYYY-MM-DD"
+        default: ""
+      end:
+        description: "Optional last day, YYYY-MM-DD (default: yesterday)"
+        default: ""
+
+permissions:
+  contents: write   # commit the report
+
+concurrency:
+  group: backtest
+  cancel-in-progress: false
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+
+      # Merged daily prints are small; keep them between runs so reruns skip the download.
+      - uses: actions/cache@v4
+        with:
+          path: data/aggTrades/compact
+          key: aggtrades-compact-${{ github.run_id }}
+          restore-keys: aggtrades-compact-
+
+      - name: Run backtest
+        env:
+          SYMBOLS: ${{ inputs.symbols }}
+          DAYS: ${{ inputs.days }}
+          START: ${{ inputs.start }}
+          END: ${{ inputs.end }}
+        run: |
+          set -euo pipefail
+          args=(--symbols "$SYMBOLS" --days "$DAYS" --download --jobs 4)
+          [ -n "$START" ] && args+=(--start "$START")
+          [ -n "$END" ] && args+=(--end "$END")
+          out="reports/$(date -u +%Y%m%d-%H%M)-$(echo "$SYMBOLS" | tr ',' '-')"
+          python -m orderflow.backtest "${args[@]}" --out "$out" 2>&1 | tee backtest.log | grep -v " INFO " || true
+          test -f "$out/README.md"
+          echo "OUT=$out" >> "$GITHUB_ENV"
+
+      - name: Commit report
+        run: |
+          git config user.name "Orderflow Backtest"
+          git config user.email "orderflow-builder@users.noreply.github.com"
+          cp "$OUT/README.md" reports/LATEST.md
+          sed -i "s#](equity.svg)#]($(basename "$OUT")/equity.svg)#" reports/LATEST.md
+          git add reports
+          git commit -m "Backtest report $(basename "$OUT") [skip ci]"
+          for i in 1 2 3; do git pull --rebase && git push && break; sleep 5; done
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: backtest-${{ github.run_number }}
+          path: |
+            reports/
+            backtest.log

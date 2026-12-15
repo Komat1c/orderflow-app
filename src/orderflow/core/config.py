@@ -643,6 +643,40 @@ class AlertSettings(_Strict):
     min_interval_s: Annotated[float, Field(ge=0)]
 
 
+class WalkForwardMode(str, Enum):
+    ANCHORED = "anchored"  # train on everything before the test fold
+    ROLLING = "rolling"  # train on the previous fold only
+
+
+class BacktestSettings(_Strict):
+    data_dir: str
+    data_url: str
+    compression_ms: Annotated[int, Field(ge=0, le=60_000)]
+    study_min_score: Annotated[float, Field(ge=0, le=1)]
+    study_min_rr: Annotated[float, Field(ge=0)]
+    folds: Annotated[int, Field(ge=2, le=20)]
+    walk_forward: WalkForwardMode
+    grid_min_score: list[Annotated[float, Field(ge=0, le=1)]]
+    grid_min_rr: list[Annotated[float, Field(ge=0)]]
+    min_trades_per_fold: PositiveInt
+    min_trades_for_verdict: PositiveInt
+    bootstrap_samples: Annotated[int, Field(ge=100)]
+    seed: int
+
+    @model_validator(mode="after")
+    def _grid(self) -> BacktestSettings:
+        if not self.grid_min_score or not self.grid_min_rr:
+            raise ValueError("walk-forward grids must not be empty")
+        if (
+            min(self.grid_min_score) < self.study_min_score
+            or min(self.grid_min_rr) < self.study_min_rr
+        ):
+            raise ValueError(
+                "grid values must be >= the study floor (study_min_score / study_min_rr)"
+            )
+        return self
+
+
 class Settings(_Strict):
     app: AppSettings
     session: SessionSettings
@@ -667,6 +701,7 @@ class Settings(_Strict):
     news: NewsSettings
     runtime: RuntimeSettings
     screener: ScreenerSettings
+    backtest: BacktestSettings
     alerts: AlertSettings
 
     @model_validator(mode="after")

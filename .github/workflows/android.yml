@@ -3,6 +3,7 @@ name: Test and build APK
 on:
   push:
     branches: [main]
+    paths-ignore: ["reports/**"]
   workflow_dispatch: {}
 
 permissions:

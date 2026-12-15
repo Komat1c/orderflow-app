@@ -327,3 +327,19 @@ screener:
   drop_after_minutes: 45              # unsubscribe a symbol this long after it leaves the shortlist
   request_concurrency: 5              # parallel REST requests while screening
   quote_coin: USDT
+
+# ---------------------------------------------------------------- module 10: backtest
+backtest:
+  data_dir: data/aggTrades
+  data_url: https://data.binance.vision/data/futures/um/daily/aggTrades
+  compression_ms: 1000                # merge prints at the same price+side within 1s (0 = off)
+  study_min_score: 0.3                # every setup above these floors is simulated...
+  study_min_rr: 1.0                   # ...so any threshold above them can be evaluated afterwards
+  folds: 4                            # walk-forward: time-ordered folds
+  walk_forward: anchored              # anchored (all earlier data) | rolling (previous fold only)
+  grid_min_score: [0.4, 0.5, 0.6, 0.7, 0.8]
+  grid_min_rr: [1.5, 2.0, 2.5, 3.0]
+  min_trades_per_fold: 5              # a threshold pair needs this many training trades to be chosen
+  min_trades_for_verdict: 30          # fewer out-of-sample trades than this = "not enough evidence"
+  bootstrap_samples: 2000             # confidence interval for expectancy
+  seed: 7

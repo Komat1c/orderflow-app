@@ -1,0 +1,224 @@
+"""Module 10: bracket simulation, portfolio rules, metrics, walk-forward and report."""
+
+from __future__ import annotations
+
+import csv
+import io
+import zipfile
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from orderflow.backtest import data
+from orderflow.backtest.metrics import bootstrap_mean_ci, max_drawdown, stats
+from orderflow.backtest.portfolio import simulate_portfolio
+from orderflow.backtest.report import write_report
+from orderflow.backtest.simulate import Candidate, FillModel, step
+from orderflow.backtest.walkforward import walk_forward
+from orderflow.core.config import Settings, load_settings
+from orderflow.core.models import Instrument
+from orderflow.core.sessions import SessionCalendar
+
+from .conftest import CONFIG_PATH
+
+T0 = datetime(2026, 3, 2, 8, tzinfo=UTC)
+NO_COST = FillModel(slip=0.0, through=0.0, taker=0.0, maker=0.0, be_after=1, be_offset=0.0)
+
+
+@pytest.fixture
+def settings() -> Settings:
+    return load_settings(CONFIG_PATH)
+
+
+@pytest.fixture
+def cal(settings: Settings) -> SessionCalendar:
+    return SessionCalendar.from_settings(settings.session)
+
+
+def cand(
+    cid: str = "c",
+    symbol: str = "BTCUSDT",
+    stop: float = 90.0,
+    score: float = 0.7,
+    rr: float = 2.5,
+    ts: datetime = T0,
+    targets: list[tuple[float, float]] | None = None,
+) -> Candidate:
+    return Candidate(cid, symbol, ts, score, rr, 10.0, stop,
+                     targets or [(110.0, 0.5), (120.0, 0.5)], {"low_type": "3D"})  # fmt: skip
+
+
+def run(c: Candidate, prices: list[float], fm: FillModel = NO_COST) -> Candidate:
+    for i, p in enumerate(prices):
+        step(c, p, T0 + timedelta(minutes=i), fm)
+    return c
+
+
+# --- bracket simulation ------------------------------------------------------------------
+
+
+def test_stop_loses_one_r() -> None:
+    c = run(cand(), [100, 95, 90])
+    assert c.exit_reason == "stop" and c.r == pytest.approx(-1.0)
+
+
+def test_targets_then_breakeven() -> None:
+    c = run(cand(), [100, 110, 105, 100])  # T1, then back to entry: stopped at breakeven
+    assert c.targets_hit == 1 and c.exit_reason == "breakeven stop"
+    assert c.r == pytest.approx(0.5)  # half at +10 = +5 per unit = 0.5R
+    assert c.initial_stop == 90.0 and c.stop == 100.0
+
+
+def test_all_targets() -> None:
+    c = run(cand(), [100, 110, 121])
+    assert c.exit_reason == "all targets" and c.r == pytest.approx(1.5)
+
+
+def test_limit_needs_trade_through_and_costs_apply() -> None:
+    fm = FillModel(slip=1.0, through=1.0, taker=0.001, maker=0.0, be_after=0, be_offset=0.0)
+    c = run(cand(), [100, 110, 110.5], fm)  # touched T1 but never traded through
+    assert c.targets_hit == 0 and not c.closed
+    c = run(cand(), [100, 89], fm)  # entry 101, stop fill 88
+    assert c.r == pytest.approx((88 - 101 - 0.101 - 0.088) / 10)
+
+
+def test_gap_through_stop_on_entry() -> None:
+    fm = FillModel(slip=0.5, through=0.0, taker=0.0005, maker=0.0, be_after=0, be_offset=0.0)
+    c = run(cand(), [85], fm)
+    assert c.exit_reason == "entry below stop" and c.r < 0
+
+
+# --- portfolio ---------------------------------------------------------------------------
+
+
+def closed(c: Candidate, minutes: int, r_prices: list[float]) -> Candidate:
+    for i, p in enumerate(r_prices):
+        step(
+            c, p, c.signal_ts + timedelta(minutes=minutes * i / max(len(r_prices) - 1, 1)), NO_COST
+        )
+    return c
+
+
+def test_portfolio_one_per_symbol_and_threshold(settings: Settings, cal: SessionCalendar) -> None:
+    a = closed(cand("a"), 60, [100, 121])  # +1.5R
+    b = closed(cand("b", ts=T0 + timedelta(minutes=10)), 60, [100, 90])  # overlaps a: skipped
+    low = closed(cand("low", "ETHUSDT", score=0.1), 60, [100, 90])  # below min_score
+    res = simulate_portfolio([a, b, low], settings, cal, 0.6, 2.0, 10_000)
+    assert [t.candidate.cid for t in res.taken] == ["a"]
+    assert res.skipped == {"already in a trade on the symbol": 1}
+    assert res.end_equity == pytest.approx(10_000 * (1 + 0.005 * 1.5))
+
+
+def test_portfolio_daily_loss_limit(settings: Settings, cal: SessionCalendar) -> None:
+    losers = [closed(cand(f"l{i}", f"S{i}", ts=T0 + timedelta(hours=i)), 30, [100, 90])
+              for i in range(6)]  # fmt: skip
+    res = simulate_portfolio(losers, settings, cal, 0.6, 2.0, 10_000)
+    # Same rule as the live engine: trading stops once the session's loss *reaches* 2%.
+    # Risk compounds on shrinking equity, so four losers are 1.99% and a fifth is allowed.
+    assert len(res.taken) == 5 and res.skipped["daily loss limit"] == 1
+
+
+def test_portfolio_max_open(settings: Settings, cal: SessionCalendar) -> None:
+    cs = [closed(cand(f"o{i}", f"S{i}", ts=T0 + timedelta(minutes=i)), 600, [100, 121])
+          for i in range(5)]  # fmt: skip
+    res = simulate_portfolio(cs, settings, cal, 0.6, 2.0, 10_000)
+    assert len(res.taken) == settings.risk.max_open_trades
+    assert res.skipped["max open trades"] == 5 - settings.risk.max_open_trades
+
+
+# --- metrics -----------------------------------------------------------------------------
+
+
+def test_drawdown_and_bootstrap() -> None:
+    assert max_drawdown([100, 120, 90, 130, 117]) == pytest.approx(0.25)
+    lo, hi = bootstrap_mean_ci([1.0, -1.0] * 50, 500, 1) or (0, 0)
+    assert lo < 0 < hi
+    lo, hi = bootstrap_mean_ci([1.0] * 40 + [-1.0] * 10, 500, 1) or (0, 0)
+    assert lo > 0
+
+
+def test_stats(settings: Settings, cal: SessionCalendar) -> None:
+    a = closed(cand("a"), 60, [100, 121])
+    b = closed(cand("b", "ETHUSDT", ts=T0 + timedelta(days=1)), 60, [100, 90])
+    res = simulate_portfolio([a, b], settings, cal, 0.6, 2.0, 10_000)
+    st = stats(res, cal, date(2026, 3, 2), date(2026, 3, 4))
+    assert st.trades == 2 and st.win_rate == 0.5
+    assert st.expectancy_r == pytest.approx(0.25)
+    assert st.profit_factor == pytest.approx(1.5, rel=0.01)
+
+
+# --- walk-forward and report -------------------------------------------------------------
+
+
+def synthetic_candidates(days: int) -> list[Candidate]:
+    """High-score setups win and low-score ones lose, so walk-forward should prefer a high
+    min_score once it has enough training trades."""
+    out = []
+    for d in range(days):
+        for k, (score, prices) in enumerate([(0.75, [100, 121]), (0.45, [100, 90])]):
+            c = cand(f"d{d}-{k}", f"S{k}", score=score, rr=2.5,
+                     ts=T0 + timedelta(days=d, hours=2 * k))  # fmt: skip
+            out.append(closed(c, 30, prices))
+    return out
+
+
+def test_walk_forward_learns_threshold(settings: Settings, cal: SessionCalendar) -> None:
+    cs = synthetic_candidates(40)
+    wf = walk_forward(cs, settings, cal, T0 - timedelta(hours=8), T0 + timedelta(days=40), 10_000)
+    assert len(wf.folds) == settings.backtest.folds - 1
+    assert all(f.chosen_from == "grid" and f.chosen[0] > 0.45 for f in wf.folds)
+    assert all(t.candidate.r > 0 for t in wf.oos_taken)
+
+
+def test_report_files(tmp_path: Path, settings: Settings, cal: SessionCalendar) -> None:
+    cs = synthetic_candidates(20)
+    start, end = T0 - timedelta(hours=8), T0 + timedelta(days=20)
+    configured = simulate_portfolio(cs, settings, cal, 0.6, 2.0, 10_000)
+    wf = walk_forward(cs, settings, cal, start, end, 10_000)
+    v = write_report(tmp_path, settings, cal, ["S0", "S1"], date(2026, 3, 2), date(2026, 3, 21),
+                     cs, configured, wf, True, {"S0": 20, "S1": 20})  # fmt: skip
+    assert v.label  # any verdict; the content is checked below
+    md = (tmp_path / "README.md").read_text()
+    assert "## Verdict" in md and "Synthetic data" in md and "Walk-forward" in md
+    assert (tmp_path / "equity.svg").read_text().startswith("<svg")
+    rows = list(csv.DictReader((tmp_path / "trades.csv").open()))
+    assert rows and {"initial_stop", "final_stop", "r", "low_type"} <= set(rows[0])
+
+
+# --- data --------------------------------------------------------------------------------
+
+
+def test_load_trades_compresses(tmp_path: Path, btc: Instrument) -> None:
+    body = "agg_trade_id,price,quantity,first_trade_id,last_trade_id,transact_time,is_buyer_maker\n"
+    ms = int(T0.timestamp() * 1000)
+    body += f"1,100.0,1.0,1,1,{ms},false\n2,100.0,2.0,2,2,{ms + 10},false\n"
+    body += f"3,100.0,1.5,3,3,{ms + 20},true\n4,100.1,1.0,4,4,{ms + 5000},false\n"
+    path = data.day_file(tmp_path, "BTCUSDT", date(2026, 3, 2))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("BTCUSDT-aggTrades-2026-03-02.csv", body)
+    path.write_bytes(buf.getvalue())
+    trades = list(data.load_trades([path], btc, 1000))
+    # Window 1: buys 3.0 at 100.0 and sells 1.5 at 100.0; window 2: one buy at 100.1.
+    assert len(trades) == 3
+    assert sorted(float(t.size) for t in trades) == [1.0, 1.5, 3.0]
+
+
+def test_stream_trades_caches_and_skips_missing(tmp_path: Path, btc: Instrument) -> None:
+    ms = int(T0.timestamp() * 1000)
+    body = "agg_trade_id,price,quantity,first_trade_id,last_trade_id,transact_time,is_buyer_maker\n"
+    body += f"1,100.0,1.0,1,1,{ms},false\n2,99.9,0.5,2,2,{ms + 3000},true\n"
+    raw = data.day_file(tmp_path, "BTCUSDT", date(2026, 3, 2))
+    raw.parent.mkdir(parents=True)
+    with zipfile.ZipFile(raw, "w") as z:
+        z.writestr("x.csv", body)
+    args = (tmp_path, "http://unused", btc, date(2026, 3, 1), date(2026, 3, 2), 1000)
+    first = list(data.stream_trades(*args, download=False, keep_raw=False))
+    assert not raw.exists()  # raw archive replaced by the small cache
+    again = list(data.stream_trades(*args, download=False))
+    assert [(t.ts, t.price, t.size, t.aggressor) for t in first] == [
+        (t.ts, t.price, t.size, t.aggressor) for t in again
+    ]
+    assert [t.aggressor.value for t in again] == ["buy", "sell"] and again[0].ts == T0
