@@ -27,7 +27,8 @@ options history), so those components are missing from backtests unless you reco
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
+import math
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -175,6 +176,9 @@ def simulate_symbol(
     warm = max(settings.scanner.atr_period_sessions, max(settings.scanner.lookback_sessions) + 1)
     open_c: list[Candidate] = []
     done: list[Candidate] = []
+    # Fast path: while the price stays strictly between the highest open stop and the lowest
+    # pending target (+ trade-through), no open bracket can change, so stepping is skipped.
+    band_lo, band_hi = math.inf, -math.inf  # empty band: step everything
     next_scan: datetime | None = None
     last: Trade | None = None
     n = 0
@@ -182,12 +186,13 @@ def simulate_symbol(
         hb.on_trade(t)
         last = t
         price = float(t.price)
-        if open_c:
+        if open_c and not band_lo < price < band_hi:
             for c in open_c:
                 step(c, price, t.ts, fm)
             if any(c.closed for c in open_c):
                 done += [c for c in open_c if c.closed]
                 open_c = [c for c in open_c if not c.closed]
+            band_lo, band_hi = _band(open_c, fm)
         if next_scan is None:
             next_scan = t.ts - (t.ts - _EPOCH) % interval + interval
         if t.ts < next_scan:
@@ -212,12 +217,27 @@ def simulate_symbol(
             targets=[(float(x.price), x.allocation) for x in sig.targets],
             tags=tags_for(result, sig),
         ))  # fmt: skip
+        band_lo, band_hi = math.inf, -math.inf  # the new candidate enters on the next print
     for c in open_c:  # mark to market at the end of the data
         if last is not None and c.entry is not None:
             _exit(c, float(last.price), fm.taker, c._left, last.ts, "end of data")
             done.append(c)
     log.info("%s: %d candidates", instrument.symbol, len(done))
     return sorted(done, key=lambda c: c.signal_ts)
+
+
+def _band(open_c: Sequence[Candidate], fm: FillModel) -> tuple[float, float]:
+    """(highest stop, lowest unfilled target + through) over open candidates; prices strictly
+    inside leave every bracket unchanged. An empty band if any candidate awaits entry."""
+    lo, hi = -math.inf, math.inf
+    for c in open_c:
+        if c.entry is None:
+            return math.inf, -math.inf
+        lo = max(lo, c.stop)
+        for i, (tp, _) in enumerate(c.targets):
+            if not c._filled[i]:
+                hi = min(hi, tp + fm.through)
+    return lo, hi
 
 
 def warmup_start(settings: Settings, first_day: datetime) -> datetime:
