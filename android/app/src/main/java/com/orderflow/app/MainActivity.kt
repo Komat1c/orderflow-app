@@ -26,6 +26,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.TextView
+import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -41,7 +42,8 @@ class MainActivity : Activity() {
     private lateinit var web: WebView
     private lateinit var status: TextView
     private val main = Handler(Looper.getMainLooper())
-    @Volatile private var polling = false
+    @Volatile private var pollSeq = 0
+    @Volatile private var loadedInstance: String? = null
 
     private val dark: Boolean
         get() = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
@@ -98,7 +100,15 @@ class MainActivity : Activity() {
         }
         TradingService.start(this)
         askBatteryExemption()
-        waitForEngine()
+        waitForEngine(requireNewInstance = false)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_RESTARTING, false)) {
+            showRestarting()
+            waitForEngine(requireNewInstance = true)
+        }
     }
 
     private fun background(): Int = if (dark) Color.parseColor("#181B21") else Color.WHITE
@@ -116,16 +126,32 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun showRestarting() {
+        status.text = "Restarting the engine…\n\nApplying settings and reconnecting."
+        status.visibility = View.VISIBLE
+        web.visibility = View.GONE
+    }
+
     /** Called from the dashboard's Control tab. */
     inner class Bridge {
         @JavascriptInterface
-        fun openSettings() = main.post { startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) }.let { }
+        fun openSettings() = main.post {
+            startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
+        }.let { }
 
         @JavascriptInterface
-        fun restartBot() = main.post { TradingService.stopProcess(this@MainActivity, relaunch = true) }.let { }
+        fun restartBot() = main.post {
+            showRestarting()
+            TradingService.restart(this@MainActivity)
+            waitForEngine(requireNewInstance = true)
+        }.let { }
 
         @JavascriptInterface
-        fun stopBot() = main.post { TradingService.stopProcess(this@MainActivity, relaunch = false) }.let { }
+        fun stopBot() = main.post {
+            pollSeq++
+            TradingService.stopBot(this@MainActivity)
+            finishAndRemoveTask()
+        }.let { }
 
         @JavascriptInterface
         fun version(): String = packageManager.getPackageInfo(packageName, 0).versionName ?: ""
@@ -147,34 +173,46 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun waitForEngine() {
-        if (polling) return
-        polling = true
+    private fun waitForEngine(requireNewInstance: Boolean) {
+        val mySeq = ++pollSeq
+        val previous = if (requireNewInstance) loadedInstance else null
         Thread {
-            while (polling) {
-                if (healthy()) {
+            while (pollSeq == mySeq) {
+                val instance = healthInstance()
+                if (instance != null && (previous == null || instance != previous)) {
+                    loadedInstance = instance
                     main.post {
+                        if (pollSeq != mySeq) return@post
                         status.visibility = View.GONE
                         web.visibility = View.VISIBLE
-                        web.loadUrl("http://127.0.0.1:${Prefs.API_PORT}/#token=${Prefs.token(this)}")
+                        web.loadUrl("http://127.0.0.1:${Prefs.API_PORT}/?v=$instance#token=${Prefs.token(this)}")
                     }
-                    polling = false
                     break
                 }
-                Thread.sleep(1000)
+                try {
+                    Thread.sleep(600)
+                } catch (_: InterruptedException) {
+                    break
+                }
             }
         }.start()
     }
 
-    private fun healthy(): Boolean = try {
+    private fun healthInstance(): String? = try {
         val c = URL("http://127.0.0.1:${Prefs.API_PORT}/api/health").openConnection() as HttpURLConnection
         c.connectTimeout = 800
         c.readTimeout = 800
-        val ok = c.responseCode == 200
-        c.disconnect()
-        ok
+        try {
+            if (c.responseCode != 200) null
+            else {
+                val body = c.inputStream.bufferedReader().use { it.readText() }
+                JSONObject(body).optString("instance", "ok").ifEmpty { "ok" }
+            }
+        } finally {
+            c.disconnect()
+        }
     } catch (_: Exception) {
-        false
+        null
     }
 
     @Deprecated("Deprecated in Java")
@@ -183,7 +221,11 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        polling = false
+        pollSeq++
         super.onDestroy()
+    }
+
+    companion object {
+        const val EXTRA_RESTARTING = "restarting"
     }
 }

@@ -489,21 +489,25 @@ class Runtime:
                 backoff = min(backoff * 2, 300.0)
 
     async def run(self, serve_api: bool = True) -> None:
-        await self.start()
-        async with asyncio.TaskGroup() as tg:
-            tg.create_task(self._feed_loop())
-            tg.create_task(self._tick_loop())
-            tg.create_task(self._reconcile_loop())
-            tg.create_task(self.notifier.run())
-            if self.s.gex.enabled and isinstance(self.feed, BinanceFeed | BybitFeed):
-                tg.create_task(self._gex_loop())
-            if self.s.screener.enabled and self.feed.dynamic:
-                tg.create_task(self._universe_loop())
-            if self.s.app.mode is Mode.LIVE and self.engine is not None:
-                broker = self.engine.broker
-                if isinstance(broker, BinanceFuturesBroker | BybitBroker):
-                    tg.create_task(broker.run_user_stream(self.engine.reconcile))
-            if serve_api:
-                from orderflow.runtime.api import serve
+        try:
+            await self.start()
+            async with asyncio.TaskGroup() as tg:
+                tg.create_task(self._feed_loop())
+                tg.create_task(self._tick_loop())
+                tg.create_task(self._reconcile_loop())
+                tg.create_task(self.notifier.run())
+                if self.s.gex.enabled and isinstance(self.feed, BinanceFeed | BybitFeed):
+                    tg.create_task(self._gex_loop())
+                if self.s.screener.enabled and self.feed.dynamic:
+                    tg.create_task(self._universe_loop())
+                if self.s.app.mode is Mode.LIVE and self.engine is not None:
+                    broker = self.engine.broker
+                    if isinstance(broker, BinanceFuturesBroker | BybitBroker):
+                        tg.create_task(broker.run_user_stream(self.engine.reconcile))
+                if serve_api:
+                    from orderflow.runtime.api import serve
 
-                tg.create_task(serve(self))
+                    tg.create_task(serve(self))
+        finally:
+            if self.engine is not None:
+                self.engine.store.close()

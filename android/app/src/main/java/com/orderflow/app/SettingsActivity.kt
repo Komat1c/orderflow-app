@@ -2,9 +2,14 @@ package com.orderflow.app
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
+import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -16,8 +21,8 @@ import android.widget.TextView
 import android.widget.Toast
 
 /**
- * Keys, alerts and mode. Saving restarts the bot so the engine picks the changes up.
- * Live trading needs an explicit typed confirmation, on top of the testnet default.
+ * Keys, alerts and mode. Saving restarts the engine in-process so it picks up the changes.
+ * Live trading and leaving testnet for real funds both require explicit typed confirmation.
  */
 class SettingsActivity : Activity() {
     private lateinit var key: EditText
@@ -69,7 +74,7 @@ class SettingsActivity : Activity() {
         label("Trading mode")
         demo = switch("Demo data (offline, synthetic market)", Prefs.flag(this, "demo", false))
         live = switch("LIVE trading (real orders)", Prefs.isLive(this))
-        testnet = switch("Use the exchange TESTNET for live orders", Prefs.flag(this, "testnet", true))
+        testnet = switch("Use the exchange TESTNET for live orders", Prefs.isTestnet(this))
         approval = switch("Ask me before every trade", Prefs.flag(this, "approval", false))
         label("Paper mode uses live prices and simulated fills. Live mode places real orders " +
               "(on the testnet unless you turn it off).", small = true)
@@ -102,7 +107,47 @@ class SettingsActivity : Activity() {
             setPadding(0, 24, 0, 0)
             visibility = View.VISIBLE
         })
-        setContentView(ScrollView(this).apply { addView(col) })
+
+        // Android 15 draws edge-to-edge: pad by system bars, cutout and IME so controls never clip.
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(Color.WHITE)
+            clipToPadding = false
+            addView(col)
+            setOnApplyWindowInsetsListener { v, insets ->
+                if (Build.VERSION.SDK_INT >= 30) {
+                    val bars = insets.getInsets(
+                        WindowInsets.Type.systemBars()
+                            or WindowInsets.Type.displayCutout()
+                            or WindowInsets.Type.ime()
+                    )
+                    v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                } else {
+                    @Suppress("DEPRECATION")
+                    v.setPadding(
+                        insets.systemWindowInsetLeft,
+                        insets.systemWindowInsetTop,
+                        insets.systemWindowInsetRight,
+                        insets.systemWindowInsetBottom,
+                    )
+                }
+                insets
+            }
+        }
+        setContentView(scroll)
+        styleSystemBars()
+    }
+
+    private fun styleSystemBars() {
+        @Suppress("DEPRECATION")
+        if (Build.VERSION.SDK_INT < 35) {
+            window.statusBarColor = Color.WHITE
+            window.navigationBarColor = Color.WHITE
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance(light, light)
+        }
     }
 
     private fun save() {
@@ -115,17 +160,20 @@ class SettingsActivity : Activity() {
             Toast.makeText(this, "Live mode needs a $name API key and secret", Toast.LENGTH_LONG).show()
             return
         }
-        if (wantsLive && !Prefs.isLive(this)) {
+        val enteringLive = wantsLive && !Prefs.isLive(this)
+        val leavingTestnetForReal = wantsLive && !testnet.isChecked && Prefs.isTestnet(this)
+        if (enteringLive || leavingTestnetForReal) {
             val confirm = EditText(this).apply { hint = "Type LIVE" }
-            val name = if (bybit.isChecked) "Bybit" else "Binance"
+            val name = if (onBybit) "Bybit" else "Binance"
             val where = if (testnet.isChecked) "the $name TESTNET" else "your REAL $name account"
+            val title = if (!testnet.isChecked) "Enable REAL-MONEY live trading?" else "Enable live trading?"
             AlertDialog.Builder(this)
-                .setTitle("Enable live trading?")
+                .setTitle(title)
                 .setMessage("The bot will place orders on $where by itself. Type LIVE to confirm.")
                 .setView(confirm)
                 .setPositiveButton("Enable") { _, _ ->
                     if (confirm.text.toString().trim() == "LIVE") persist(true)
-                    else Toast.makeText(this, "Not confirmed: staying in paper mode", Toast.LENGTH_LONG).show()
+                    else Toast.makeText(this, "Not confirmed: settings not saved", Toast.LENGTH_LONG).show()
                 }
                 .setNegativeButton("Cancel", null)
                 .show()
@@ -152,6 +200,11 @@ class SettingsActivity : Activity() {
         ))
         Prefs.writeOverrides(this)
         Toast.makeText(this, "Saved. Restarting…", Toast.LENGTH_SHORT).show()
-        TradingService.stopProcess(this, relaunch = true)
+        TradingService.restart(this)
+        val back = Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(MainActivity.EXTRA_RESTARTING, true)
+        startActivity(back)
+        finish()
     }
 }

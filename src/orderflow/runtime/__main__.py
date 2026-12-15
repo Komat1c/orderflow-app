@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import threading
 from decimal import Decimal
 from pathlib import Path
 
@@ -70,10 +71,51 @@ def build_runtime(
     return Runtime(settings, data_dir, project_root, offline)
 
 
+_android_lock = threading.Lock()
+_android_loop: asyncio.AbstractEventLoop | None = None
+_android_task: asyncio.Task[None] | None = None
+_android_stop_requested = False
+
+
+def android_stop() -> None:
+    """Ask a running :func:`android_main` to shut down cleanly (safe from any thread)."""
+    global _android_stop_requested
+    with _android_lock:
+        _android_stop_requested = True
+        loop, task = _android_loop, _android_task
+    if loop is not None and task is not None and not loop.is_closed():
+        loop.call_soon_threadsafe(task.cancel)
+
+
 def android_main(config: str, overrides: str, data_dir: str) -> None:
-    """Entry point for the Android foreground service (blocks until the process ends)."""
-    rt = build_runtime(Path(config), Path(overrides), Path(data_dir))
-    asyncio.run(rt.run())
+    """Entry point for the Android foreground service; returns cleanly on :func:`android_stop`."""
+    global _android_stop_requested
+
+    async def _run() -> None:
+        global _android_loop, _android_task
+        loop = asyncio.get_running_loop()
+        task = asyncio.current_task()
+        assert task is not None
+        with _android_lock:
+            if _android_stop_requested:
+                return
+            _android_loop = loop
+            _android_task = task
+        try:
+            rt = build_runtime(Path(config), Path(overrides), Path(data_dir))
+            await rt.run()
+        finally:
+            with _android_lock:
+                if _android_task is task:
+                    _android_loop = None
+                    _android_task = None
+
+    with _android_lock:
+        _android_stop_requested = False
+    try:
+        asyncio.run(_run())
+    except asyncio.CancelledError:
+        log.info("android_main stopped")
 
 
 def main() -> None:

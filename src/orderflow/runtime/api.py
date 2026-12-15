@@ -196,6 +196,7 @@ class Api:
     def __init__(self, rt: Runtime, token: str) -> None:
         self.rt = rt
         self.token = token
+        self.instance_id = secrets.token_hex(8)
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
@@ -244,7 +245,11 @@ class Api:
         if not path.startswith("/api/"):
             return self._static(path)
         if path == "/api/health":
-            return 200, "application/json", dumps({"ok": True, "phase": self.rt.phase})
+            return (
+                200,
+                "application/json",
+                dumps({"ok": True, "phase": self.rt.phase, "instance": self.instance_id}),
+            )
         auth = headers.get("authorization", "")
         if not hmac.compare_digest(auth, f"Bearer {self.token}"):
             return 401, "application/json", dumps({"error": "missing or wrong token"})
@@ -350,7 +355,9 @@ def api_token(rt: Runtime) -> str:
 async def serve(rt: Runtime) -> None:
     token = api_token(rt)
     api = Api(rt, token)
-    server = await asyncio.start_server(api.handle, rt.s.runtime.api_host, rt.s.runtime.api_port)
+    server = await asyncio.start_server(
+        api.handle, rt.s.runtime.api_host, rt.s.runtime.api_port, reuse_address=True
+    )
     url = f"http://{rt.s.runtime.api_host}:{rt.s.runtime.api_port}/#token={token}"
     log.warning("dashboard: %s", url)
     async with server:

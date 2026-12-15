@@ -3,7 +3,16 @@
 const TOKEN = new URLSearchParams(location.hash.slice(1)).get("token") || "";
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const num = (v, d = 2) => (v === null || v === undefined || v === "None" ? "–" : Number(v).toLocaleString(undefined, { maximumFractionDigits: d, minimumFractionDigits: d }));
+const num = (v, d = 2) => (v === null || v === undefined || v === "" || v === "None" ? "–" : Number(v).toLocaleString(undefined, { maximumFractionDigits: d, minimumFractionDigits: d }));
+const px = (v) => {
+  if (v === null || v === undefined || v === "" || v === "None") return "–";
+  const n = Number(v);
+  if (!Number.isFinite(n)) return esc(v);
+  const a = Math.abs(n);
+  const maxD = a === 0 ? 2 : a >= 100 ? 2 : a >= 1 ? 4 : a >= 0.01 ? 5 : 8;
+  const minD = a >= 100 ? 2 : 0;
+  return n.toLocaleString(undefined, { maximumFractionDigits: maxD, minimumFractionDigits: minD });
+};
 const signed = (v) => { const n = Number(v); return `<span class="${n >= 0 ? "pos" : "neg"} num">${n >= 0 ? "+" : ""}${num(n)}</span>`; };
 const time = (iso) => (iso ? new Date(iso.replace(" ", "T")).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "–");
 
@@ -30,18 +39,19 @@ document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click
 }));
 
 // ---------------------------------------------------------------- status + approvals
-let status = null;
+let lastStatus = null;
 function renderStatus(s) {
-  status = s;
+  lastStatus = s;
   const mode = s.mode === "live" ? (s.testnet ? "LIVE · TESTNET" : "LIVE") : s.mode.toUpperCase();
   $("mode").textContent = mode; $("mode").className = `badge ${s.mode === "live" ? "live" : "paper"}`;
   $("phase").textContent = `${s.phase}${s.feed === "synthetic" ? " · demo data" : ""}`;
   const e = s.engine || {};
   $("ks").hidden = !e.kill_switch;
   const day = e.day || {};
-  $("equity").textContent = s.equity ? num(s.equity) : "–";
+  const hasEq = s.equity !== null && s.equity !== undefined && s.equity !== "";
+  $("equity").textContent = hasEq ? num(s.equity) : "–";
   // Today = equity now vs equity at the start of the Cairo session (includes open P&L).
-  $("today").innerHTML = s.equity && day.start_equity ? signed(Number(s.equity) - Number(day.start_equity)) : "–";
+  $("today").innerHTML = hasEq && day.start_equity !== undefined && day.start_equity !== null ? signed(Number(s.equity) - Number(day.start_equity)) : "–";
   $("count").textContent = day.trades_opened ?? "–";
   $("open").textContent = (e.open_trades || []).length;
   $("ksflat").textContent = "";
@@ -61,8 +71,8 @@ function renderStatus(s) {
 function renderPositions(rows) {
   $("positions").innerHTML = rows.length ? rows.map((t) => `
     <div class="item"><div class="top"><span class="sym">${esc(t.symbol)}</span><span class="tag">${esc(t.state)}</span></div>
-    <div class="sub num">qty ${esc(t.qty)} @ ${esc(t.avg_entry)} · stop ${esc(t.stop)}</div>
-    <div class="sub">targets ${t.targets.map((x) => `${esc(x.price)}${x.filled ? " ✓" : ""}`).join(", ")}</div>
+    <div class="sub num">qty ${esc(t.qty)} @ ${px(t.avg_entry)} · stop ${px(t.stop)}</div>
+    <div class="sub">targets ${t.targets.map((x) => `${px(x.price)}${x.filled ? " ✓" : ""}`).join(", ")}</div>
     <div class="sub">realised ${signed(t.realized_pnl)} · fees ${num(t.fees)}</div>
     <div class="row gap" style="margin-top:8px"><button data-flatten="${esc(t.trade_id)}">Close at market</button></div></div>`).join("")
     : `<p class="muted">No open positions.</p>`;
@@ -76,7 +86,7 @@ function renderScanner(rows) {
       ? `${esc(r.low_type)} low · ${num(r.distance_atr)} ATR · sweep ${esc(r.sweep)} · RVOL ${num(r.rvol)}${r.score !== null ? ` · score ${num(r.score)} · R:R ${num(r.rr)}` : ""}`
       : esc(r.note);
     const why = r.rejections.length ? `<div class="sub">✕ ${esc(r.rejections[0])}${r.rejections.length > 1 ? ` (+${r.rejections.length - 1})` : ""}</div>` : "";
-    return `<div class="item" data-symbol="${esc(r.symbol)}"><div class="top"><span class="sym">${esc(r.symbol)}</span><span class="num">${num(r.price, 2)}</span></div>
+    return `<div class="item" data-symbol="${esc(r.symbol)}"><div class="top"><span class="sym">${esc(r.symbol)}</span><span class="num">${px(r.price)}</span></div>
       <div class="top"><div class="sub">${detail}</div>${tag}</div>${why}
       <div class="sub">scanned ${time(r.last_scan)} · live data ${esc(r.live_minutes)} min</div></div>`;
   }).join("") || `<p class="muted">Waiting for data…</p>`;
@@ -85,7 +95,7 @@ function renderScanner(rows) {
 async function showDetail(sym) {
   const d = await api(`symbol/${sym}`);
   const li = (xs) => (xs && xs.length ? `<ul>${xs.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : `<p class="muted small">–</p>`);
-  let html = `<h3>${esc(d.symbol)} <span class="muted num">${num(d.price)}</span></h3><p class="small muted">${esc(d.note)}</p>`;
+  let html = `<h3>${esc(d.symbol)} <span class="muted num">${px(d.price)}</span></h3><p class="small muted">${esc(d.note)}</p>`;
   if (d.signal) {
     const s = d.signal;
     html += `<h4>Decision: ${esc(s.decision.toUpperCase())} · score ${num(s.score)} · R:R ${num(s.rr)}</h4>
@@ -113,7 +123,7 @@ function renderHistory(rows) {
   const done = rows.filter((t) => t.state === "closed" || t.state === "failed");
   $("history").innerHTML = done.length ? done.map((t) => `
     <div class="item"><div class="top"><span class="sym">${esc(t.symbol)}</span>${t.state === "closed" ? signed(t.net_pnl) : `<span class="tag">failed</span>`}</div>
-    <div class="sub num">${time(t.created)} · qty ${esc(t.qty)} @ ${esc(t.entry)} · ${esc(t.exit_reason)}</div></div>`).join("")
+    <div class="sub num">${time(t.created)} · qty ${esc(t.qty)} @ ${px(t.entry)} · ${esc(t.exit_reason)}</div></div>`).join("")
     : `<p class="muted">No closed trades yet.</p>`;
 }
 
@@ -121,8 +131,10 @@ function renderPnl(rows) {
   const closed = rows.filter((t) => t.state === "closed").reverse();
   const pnl = closed.map((t) => Number(t.net_pnl));
   const total = pnl.reduce((a, b) => a + b, 0);
-  const wins = pnl.filter((x) => x > 0), losses = pnl.filter((x) => x <= 0);
-  const pf = losses.length ? wins.reduce((a, b) => a + b, 0) / Math.abs(losses.reduce((a, b) => a + b, 0) || 1) : null;
+  const wins = pnl.filter((x) => x > 0), losses = pnl.filter((x) => x < 0);
+  const grossWin = wins.reduce((a, b) => a + b, 0);
+  const grossLoss = Math.abs(losses.reduce((a, b) => a + b, 0));
+  const pf = grossLoss > 0 ? grossWin / grossLoss : null;
   $("pnlstats").innerHTML = `<div><small>Net</small><b>${signed(total)}</b></div><div><small>Trades</small><b>${closed.length}</b></div>
     <div><small>Win rate</small><b>${closed.length ? num((100 * wins.length) / closed.length, 0) + "%" : "–"}</b></div><div><small>Profit factor</small><b>${pf === null ? "–" : num(pf)}</b></div>`;
   drawCurve(pnl);
@@ -186,7 +198,7 @@ function renderUniverse(u) {
   if (!u || !u.enabled) { $("universe").innerHTML = `<p class="muted">Universe screening is off (Bybit only).</p>`; return; }
   const head = `<p class="muted">${esc(u.screened)} contracts screened ${u.ts ? "at " + time(u.ts) : ""} · deep analysis: ${u.deep.map(esc).join(", ") || "–"}</p>`;
   $("universe").innerHTML = head + (u.rows || []).slice(0, 25).map((r) => `<div class="item"><div class="top"><span class="sym">${esc(r.symbol)}</span>
-    <span class="num">${num(r.distance_atr)} ATR</span></div><div class="sub">${esc(r.window)}D low ${esc(r.low)} · last ${esc(r.price)}${r.swept ? " · swept today" : ""} · 24h $${num(r.turnover_m, 0)}M${r.deep ? " · <b>deep</b>" : ""}</div></div>`).join("");
+    <span class="num">${num(r.distance_atr)} ATR</span></div><div class="sub">${esc(r.window)}D low ${px(r.low)} · last ${px(r.price)}${r.swept ? " · swept today" : ""} · 24h $${num(r.turnover_m, 0)}M${r.deep ? " · <b>deep</b>" : ""}</div></div>`).join("");
 }
 
 // ---------------------------------------------------------------- polling

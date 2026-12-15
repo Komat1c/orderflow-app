@@ -15,6 +15,17 @@ object Prefs {
     const val API_PORT = 8765
     private val SYMBOL_RE = Regex("^[A-Z0-9]{3,20}$")
 
+    val MANAGED_ENV_KEYS = listOf(
+        "ORDERFLOW_API_TOKEN",
+        "BINANCE_API_KEY",
+        "BINANCE_API_SECRET",
+        "BYBIT_API_KEY",
+        "BYBIT_API_SECRET",
+        "TELEGRAM_BOT_TOKEN",
+        "TELEGRAM_CHAT_ID",
+        "ORDERFLOW_ALLOW_LIVE",
+    )
+
     private fun sp(ctx: Context): SharedPreferences = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
 
     fun token(ctx: Context): String {
@@ -41,6 +52,7 @@ object Prefs {
     }
 
     fun isLive(ctx: Context) = get(ctx, "mode", "paper") == "live"
+    fun isTestnet(ctx: Context) = flag(ctx, "testnet", true)
     fun isBybit(ctx: Context) = get(ctx, "venue", "binance_usdm") == "bybit_linear"
 
     fun symbols(ctx: Context): List<String> =
@@ -80,7 +92,7 @@ object Prefs {
         val symbols = symbols(ctx).joinToString(", ")
         val venue = if (isBybit(ctx)) "bybit_linear" else "binance_usdm"
         val other = if (isBybit(ctx)) "binance_usdm" else "bybit_linear"
-        val testnet = flag(ctx, "testnet", true)
+        val testnet = isTestnet(ctx)
         val yaml = buildString {
             appendLine("# Written by the app's settings screen. Edits here are overwritten.")
             appendLine("app: {mode: ${if (isLive(ctx)) "live" else "paper"}}")
