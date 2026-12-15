@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Orderflow</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="top">
+  <div class="row">
+    <span id="mode" class="badge">…</span>
+    <span id="phase" class="muted">connecting</span>
+    <span class="grow"></span>
+    <span id="ks" class="badge off" hidden>KILL SWITCH ON</span>
+  </div>
+  <div class="row stats">
+    <div><small>Equity</small><b id="equity">–</b></div>
+    <div><small>Today</small><b id="today">–</b></div>
+    <div><small>Open</small><b id="open">–</b></div>
+    <div><small>Trades today</small><b id="count">–</b></div>
+  </div>
+</header>
+
+<section id="approvals" hidden></section>
+
+<main>
+  <section id="tab-scanner" class="tab active">
+    <h2>Scanner</h2>
+    <div id="scanner" class="list"></div>
+  </section>
+
+  <section id="tab-trades" class="tab">
+    <h2>Open positions</h2>
+    <div id="positions" class="list"></div>
+    <h2>History <small class="muted">(7 days)</small></h2>
+    <div id="history" class="list"></div>
+  </section>
+
+  <section id="tab-pnl" class="tab">
+    <h2>Performance <small class="muted">(30 days)</small></h2>
+    <div class="row stats" id="pnlstats"></div>
+    <canvas id="curve" height="180"></canvas>
+    <p class="muted small" id="curvenote"></p>
+  </section>
+
+  <section id="tab-control" class="tab">
+    <h2>Control</h2>
+    <div class="card">
+      <p><b>Kill switch</b>: stops new trades<span id="ksflat"></span>.</p>
+      <div class="row gap">
+        <button id="kill" class="danger">Engage kill switch</button>
+        <button id="release">Release</button>
+      </div>
+    </div>
+    <div class="card" id="blockedcard" hidden>
+      <p><b>Blocked symbols</b>: a position the bot did not open was found. Check it on the exchange, then unblock.</p>
+      <div id="blocked"></div>
+    </div>
+    <div class="card"><p id="settingsinfo" class="small"></p></div>
+    <h2>Events</h2>
+    <div id="events" class="list small"></div>
+  </section>
+</main>
+
+<nav>
+  <button data-tab="scanner" class="active">Scanner</button>
+  <button data-tab="trades">Trades</button>
+  <button data-tab="pnl">P&amp;L</button>
+  <button data-tab="control">Control</button>
+</nav>
+
+<dialog id="detail"><div id="detailbody"></div><form method="dialog"><button>Close</button></form></dialog>
+<div id="toast" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>

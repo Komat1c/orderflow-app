@@ -1,0 +1,6 @@
+# High-impact events: no NEW trades inside each window (open trades keep their brackets).
+# Times are UTC. Add events yourself; there is no automatic feed.
+# before/after minutes are optional (defaults in settings.yaml -> news).
+events:
+  - {time: "2027-01-13T13:30:00Z", title: "US CPI (example - check the real date)"}
+  - {time: "2027-01-28T19:00:00Z", title: "FOMC decision (example - check the real date)", before_minutes: 60, after_minutes: 60}

@@ -1,0 +1,63 @@
+:root {
+  --bg: #f6f7f9; --card: #ffffff; --fg: #15181d; --muted: #6b7380; --line: #e3e6ea;
+  --accent: #2b59c3; --good: #138a4a; --bad: #c0392b; --warn: #b7791f;
+  --radius: 12px; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0f1115; --card: #181b21; --fg: #e7e9ee; --muted: #8b93a1; --line: #262a33;
+          --accent: #6b8fe8; --good: #3cc27a; --bad: #ef6b5b; --warn: #e0a83a; }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--fg); }
+body { padding-bottom: calc(64px + env(safe-area-inset-bottom)); font-size: 15px; line-height: 1.4; }
+header { position: sticky; top: 0; z-index: 2; background: var(--card); border-bottom: 1px solid var(--line);
+         padding: 10px 14px calc(8px) ; padding-top: calc(10px + env(safe-area-inset-top)); }
+main { padding: 4px 14px 16px; }
+h2 { font-size: 16px; margin: 18px 0 8px; }
+.row { display: flex; align-items: center; gap: 8px; }
+.row.gap { gap: 10px; flex-wrap: wrap; }
+.grow { flex: 1; }
+.stats { margin-top: 8px; justify-content: space-between; }
+.stats div { display: flex; flex-direction: column; min-width: 0; }
+.stats small { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .03em; }
+.stats b { font-size: 16px; font-variant-numeric: tabular-nums; }
+.muted { color: var(--muted); }
+.small { font-size: 13px; }
+.badge { font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 99px; background: var(--line); }
+.badge.paper { background: #e6edfb; color: #2b59c3; }
+.badge.live { background: #fde8e6; color: #c0392b; }
+.badge.off { background: var(--bad); color: #fff; }
+@media (prefers-color-scheme: dark) { .badge.paper { background: #1f2a44; color: #9db4f0; } .badge.live { background: #42201c; color: #f19a8f; } }
+.list { display: flex; flex-direction: column; gap: 8px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; }
+.card p { margin: 0 0 10px; }
+.item { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; }
+.item .top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.item .sym { font-weight: 700; }
+.item .sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
+.tag { font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 6px; background: var(--line); white-space: nowrap; }
+.tag.accept { background: var(--good); color: #fff; }
+.tag.reject { background: var(--line); color: var(--muted); }
+.pos { color: var(--good); } .neg { color: var(--bad); }
+.num { font-variant-numeric: tabular-nums; }
+button { font: inherit; font-weight: 600; border: 1px solid var(--line); background: var(--card); color: var(--fg);
+         border-radius: 10px; padding: 9px 14px; min-height: 40px; }
+button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+button.danger { background: var(--bad); color: #fff; border-color: var(--bad); }
+nav { position: fixed; bottom: 0; left: 0; right: 0; display: flex; background: var(--card);
+      border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
+nav button { flex: 1; border: 0; border-radius: 0; background: none; color: var(--muted); min-height: 56px; }
+nav button.active { color: var(--accent); }
+.tab { display: none; } .tab.active { display: block; }
+#approvals { margin: 10px 14px 0; }
+#approvals .card { border-color: var(--warn); }
+canvas { width: 100%; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); }
+dialog { width: min(560px, 94vw); max-height: 86vh; border: 1px solid var(--line); border-radius: var(--radius);
+         background: var(--card); color: var(--fg); padding: 14px; }
+dialog::backdrop { background: rgba(0,0,0,.45); }
+dialog h3 { margin: 0 0 6px; } dialog h4 { margin: 14px 0 4px; font-size: 14px; }
+dialog ul { margin: 4px 0; padding-left: 18px; } dialog li { margin: 2px 0; font-size: 13px; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+td { padding: 3px 4px; border-bottom: 1px solid var(--line); }
+#toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(76px + env(safe-area-inset-bottom));
+         background: var(--fg); color: var(--bg); padding: 10px 14px; border-radius: 10px; font-size: 14px; max-width: 90vw; }

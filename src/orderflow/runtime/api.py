@@ -1,0 +1,313 @@
+"""Local HTTP API and dashboard (standard library only, so it runs inside the Android app).
+
+Security: binds to 127.0.0.1, and every ``/api/*`` call except ``/api/health`` needs
+``Authorization: Bearer <token>``. On Android any installed app can reach localhost
+ports, so the token is what stops another app from, say, releasing your kill switch.
+The Android app generates the token and passes it to the dashboard in the URL fragment
+(``#token=...``), which is never sent over the network.
+
+Endpoints
+  GET  /                      dashboard (static files)
+  GET  /api/health            liveness (no token)
+  GET  /api/status            mode, phase, equity, kill switch, day stats, open trades, approvals
+  GET  /api/scanner           one row per symbol: price, low type, decision, score, R:R
+  GET  /api/symbol/<SYM>      full latest analysis and decision for one symbol
+  GET  /api/trades?days=7     trade history from the state store
+  GET  /api/events            recent events
+  POST /api/kill              engage kill switch   (JSON body {"reason": "..."} optional)
+  POST /api/kill/release      release kill switch
+  POST /api/approve/<id>      approve a pending setup
+  POST /api/reject/<id>       reject a pending setup
+  POST /api/unblock/<SYM>     unblock a symbol after checking an unexplained position
+  POST /api/flatten/<trade>   close one trade at market
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hmac
+import json
+import logging
+import mimetypes
+import os
+import secrets
+from datetime import datetime, timedelta
+from decimal import Decimal
+from enum import Enum
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+from urllib.parse import parse_qs, unquote, urlsplit
+
+if TYPE_CHECKING:
+    from orderflow.runtime.service import Runtime
+
+log = logging.getLogger("orderflow.api")
+STATIC_DIR = Path(__file__).with_name("static")
+MAX_BODY = 16_384
+
+
+def _json_default(o: Any) -> Any:
+    if isinstance(o, Decimal | datetime):
+        return str(o)
+    if isinstance(o, Enum):
+        return o.value
+    if isinstance(o, set | tuple):
+        return list(o)
+    raise TypeError(f"not JSON serialisable: {type(o).__name__}")
+
+
+def dumps(obj: Any) -> bytes:
+    return json.dumps(obj, default=_json_default).encode()
+
+
+# ----------------------------------------------------------------------------- views
+
+
+def status_view(rt: Runtime) -> dict[str, Any]:
+    eng = rt.engine
+    return {
+        "phase": rt.phase,
+        "mode": rt.s.app.mode.value,
+        "testnet": rt.s.execution.binance.use_testnet,
+        "feed": rt.s.runtime.feed.value,
+        "require_approval": rt.s.runtime.require_approval,
+        "now": rt.now(),
+        "started": rt.started,
+        "telegram": rt.notifier.enabled,
+        "equity": rt.equity,
+        "engine": eng.status() if eng else None,
+        "approvals": [{
+            "id": a.approval_id, "symbol": a.symbol, "score": round(a.signal.score, 2),
+            "rr": round(a.signal.rr or 0, 2), "entry": a.signal.entry, "stop": a.signal.stop,
+            "targets": [t.price for t in a.signal.targets], "expires": a.expires,
+        } for a in rt.approvals.values()],
+    }  # fmt: skip
+
+
+def scanner_view(rt: Runtime) -> list[dict[str, Any]]:
+    rows = []
+    for sym, v in sorted(rt.views.items()):
+        c = v.result.candidate if v.result else None
+        sig = v.signal
+        live_min = int((rt.now() - v.live_since).total_seconds() // 60) if v.live_since else 0
+        rows.append({
+            "symbol": sym, "price": v.last_price, "last_scan": v.last_scan_ts, "note": v.note,
+            "live_minutes": live_min,
+            "low_type": c.low_type if c else None,
+            "distance_atr": round(c.nearest.distance_atr, 2) if c else None,
+            "sweep": c.nearest.sweep.value if c else None,
+            "rvol": round(c.rvol, 2) if c and c.rvol is not None else None,
+            "decision": sig.decision.value if sig else None,
+            "score": round(sig.score, 2) if sig else None,
+            "rr": round(sig.rr, 2) if sig and sig.rr is not None else None,
+            "rejections": list(sig.rejections) if sig else [],
+        })  # fmt: skip
+    return rows
+
+
+def symbol_view(rt: Runtime, sym: str) -> dict[str, Any] | None:
+    v = rt.views.get(sym)
+    if v is None:
+        return None
+    out: dict[str, Any] = {"symbol": sym, "price": v.last_price, "note": v.note}
+    r = v.result
+    if r is not None:
+        c = r.candidate
+        out["scanner"] = {
+            "low_type": c.low_type,
+            "atr": c.atr,
+            "rvol": c.rvol,
+            "reasons": list(c.reasons),
+        }
+        if r.context is not None:
+            cur = r.context.current
+            out["auction"] = {
+                "day_type": cur.day_type.value, "opening": cur.opening_type.value,
+                "ib": [cur.ib_low, cur.ib_high],
+                "today": {"val": cur.levels.val, "poc": cur.levels.poc, "vah": cur.levels.vah},
+                "windows": [{
+                    "sessions": w.sessions, "state": w.state.value,
+                    "val": w.composite.val, "poc": w.composite.poc, "vah": w.composite.vah,
+                    "low": w.low_auction.reference_low, "behavior": w.low_auction.behavior.value,
+                    "location": w.low_auction.location.value,
+                } for w in r.context.windows],
+                "reasons": list(cur.reasons),
+            }  # fmt: skip
+        out["levels"] = [{
+            "sessions": vl.sessions,
+            "above": [{"label": x.label, "price": x.price, "atr": round(x.distance_atr, 2)} for x in vl.above],
+            "below": [{"label": x.label, "price": x.price, "atr": round(x.distance_atr, 2)} for x in vl.below],
+        } for vl in r.volume_levels]  # fmt: skip
+        out["order_flow"] = list(r.order_flow.reasons) if r.order_flow else []
+        out["absorption"] = list(r.absorption.reasons) if r.absorption else []
+        out["exhaustion"] = (
+            {"score": round(r.exhaustion.score, 2), "reasons": list(r.exhaustion.reasons)}
+            if r.exhaustion
+            else None
+        )
+        out["gex"] = r.gex.describe(c.last_price) if r.gex else r.gex_note
+    if v.signal is not None:
+        out["signal"] = v.signal.to_log()
+    return out
+
+
+def trades_view(rt: Runtime, days: int) -> list[dict[str, Any]]:
+    if rt.engine is None:
+        return []
+    since = rt.now() - timedelta(days=days)
+    return [{
+        "trade_id": t.trade_id, "symbol": t.symbol, "state": t.state.value,
+        "created": t.created_ts, "closed": t.closed_ts, "qty": t.filled_qty,
+        "entry": t.avg_entry, "stop": t.stop_price, "exit_reason": t.exit_reason,
+        "net_pnl": t.net_pnl, "fees": t.fees, "score": round(t.score, 2),
+        "targets": [{"price": x.price, "filled": x.filled} for x in t.targets],
+    } for t in reversed(rt.engine.store.trades_since(since))]  # fmt: skip
+
+
+def events_view(rt: Runtime) -> list[dict[str, Any]]:
+    return [{"ts": e.ts, "kind": e.kind, "data": e.data} for e in reversed(rt.events)]
+
+
+# ----------------------------------------------------------------------------- server
+
+
+class Api:
+    def __init__(self, rt: Runtime, token: str) -> None:
+        self.rt = rt
+        self.token = token
+
+    async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            status, ctype, body = await self._dispatch(reader)
+        except Exception:
+            log.exception("API error")
+            status, ctype, body = 500, "application/json", dumps({"error": "internal error"})
+        head = (
+            f"HTTP/1.1 {status} {_REASONS.get(status, 'OK')}\r\n"
+            f"Content-Type: {ctype}\r\nContent-Length: {len(body)}\r\n"
+            "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"
+            "Connection: close\r\n\r\n"
+        )
+        writer.write(head.encode() + body)
+        try:
+            await writer.drain()
+        finally:
+            writer.close()
+
+    async def _dispatch(self, reader: asyncio.StreamReader) -> tuple[int, str, bytes]:
+        request_line = (await reader.readline()).decode("latin-1").strip()
+        if not request_line:
+            return 400, "text/plain", b"bad request"
+        method, target, *_ = request_line.split(" ")
+        headers: dict[str, str] = {}
+        while True:
+            line = (await reader.readline()).decode("latin-1")
+            if line in ("\r\n", "\n", ""):
+                break
+            k, _, v = line.partition(":")
+            headers[k.strip().lower()] = v.strip()
+        length = int(headers.get("content-length", "0") or 0)
+        if length > MAX_BODY:
+            return 413, "text/plain", b"too large"
+        raw = await reader.readexactly(length) if length else b""
+        url = urlsplit(target)
+        path = unquote(url.path)
+        if not path.startswith("/api/"):
+            return self._static(path)
+        if path == "/api/health":
+            return 200, "application/json", dumps({"ok": True, "phase": self.rt.phase})
+        auth = headers.get("authorization", "")
+        if not hmac.compare_digest(auth, f"Bearer {self.token}"):
+            return 401, "application/json", dumps({"error": "missing or wrong token"})
+        query = parse_qs(url.query)
+        payload = json.loads(raw) if raw else {}
+        return await self._route(method, path, query, payload)
+
+    async def _route(
+        self, method: str, path: str, query: dict[str, list[str]], payload: dict[str, Any]
+    ) -> tuple[int, str, bytes]:
+        rt, eng = self.rt, self.rt.engine
+        parts = path.strip("/").split("/")[1:]
+
+        def ok(obj: Any) -> tuple[int, str, bytes]:
+            return 200, "application/json", dumps(obj)
+
+        def bad(msg: str, code: int = 400) -> tuple[int, str, bytes]:
+            return code, "application/json", dumps({"error": msg})
+
+        if method == "GET":
+            if parts == ["status"]:
+                return ok(status_view(rt))
+            if parts == ["scanner"]:
+                return ok(scanner_view(rt))
+            if len(parts) == 2 and parts[0] == "symbol":
+                view = symbol_view(rt, parts[1].upper())
+                return ok(view) if view else bad("unknown symbol", 404)
+            if parts == ["trades"]:
+                days = int(query.get("days", ["7"])[0])
+                return ok(trades_view(rt, max(1, min(days, 365))))
+            if parts == ["events"]:
+                return ok(events_view(rt))
+            return bad("not found", 404)
+        if method != "POST" or eng is None:
+            return bad("method not allowed", 405)
+        if parts == ["kill"]:
+            await eng.engage_kill_switch(str(payload.get("reason", "manual (app)")))
+            return ok({"kill_switch": True})
+        if parts == ["kill", "release"]:
+            eng.release_kill_switch()
+            return ok({"kill_switch": False})
+        if len(parts) == 2 and parts[0] == "approve":
+            done, msg = await rt.approve(parts[1])
+            return ok({"ok": done, "message": msg}) if done else bad(msg, 409)
+        if len(parts) == 2 and parts[0] == "reject":
+            return ok({"ok": rt.reject(parts[1])})
+        if len(parts) == 2 and parts[0] == "unblock":
+            eng.unblock(parts[1].upper())
+            return ok({"ok": True})
+        if len(parts) == 2 and parts[0] == "flatten":
+            trade = eng.trades.get(parts[1])
+            if trade is None:
+                return bad("no such open trade", 404)
+            await eng.flatten(trade, "manual (app)")
+            return ok({"ok": True})
+        return bad("not found", 404)
+
+    def _static(self, path: str) -> tuple[int, str, bytes]:
+        rel = "index.html" if path in ("", "/") else path.lstrip("/")
+        target = (STATIC_DIR / rel).resolve()
+        if STATIC_DIR.resolve() not in target.parents or not target.is_file():
+            return 404, "text/plain", b"not found"
+        ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        return 200, ctype, target.read_bytes()
+
+
+_REASONS = {
+    200: "OK",
+    400: "Bad Request",
+    401: "Unauthorized",
+    404: "Not Found",
+    405: "Method Not Allowed",
+    409: "Conflict",
+    413: "Payload Too Large",
+    500: "Internal Server Error",
+}
+
+
+def api_token(rt: Runtime) -> str:
+    token = os.environ.get(rt.s.runtime.api_token_env)
+    if token:
+        return token
+    token = secrets.token_urlsafe(24)
+    os.environ[rt.s.runtime.api_token_env] = token
+    return token
+
+
+async def serve(rt: Runtime) -> None:
+    token = api_token(rt)
+    api = Api(rt, token)
+    server = await asyncio.start_server(api.handle, rt.s.runtime.api_host, rt.s.runtime.api_port)
+    url = f"http://{rt.s.runtime.api_host}:{rt.s.runtime.api_port}/#token={token}"
+    log.warning("dashboard: %s", url)
+    async with server:
+        await server.serve_forever()

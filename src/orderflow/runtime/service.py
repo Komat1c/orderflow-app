@@ -1,0 +1,383 @@
+"""The always-on runtime: feed -> modules 1-8 -> execution (module 9), plus approvals,
+alerts and the local API the app talks to.
+
+Scans run once per closed footprint bar (default 5m) per symbol. An accepted signal is
+either submitted straight away or, with ``runtime.require_approval``, parked for the app
+(Telegram says so) until approved, rejected or expired. Approval re-checks that price has
+not run away from the signal.
+
+Safety rails on top of module 9:
+* no new trades until ``runtime.min_live_minutes`` of real order flow exists (warm-up
+  candles never count as order flow);
+* a symbol with an active trade or a pending approval is not re-signalled;
+* repeated identical refusals are reported once per 30 minutes, not every scan.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import uuid
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+from orderflow.core.config import Feed as FeedKind
+from orderflow.core.config import Mode, Settings, parse_interval
+from orderflow.core.models import BookUpdate, Instrument, Trade
+from orderflow.core.sessions import SessionCalendar
+from orderflow.execution.broker import Broker
+from orderflow.execution.engine import ExecutionEngine
+from orderflow.execution.paper import PaperBroker
+from orderflow.execution.risk import load_news_calendar
+from orderflow.execution.store import StateStore
+from orderflow.modules.absorption import IcebergDetector
+from orderflow.modules.gex import GexResult, compute_gex
+from orderflow.modules.scoring import TradeSignal, log_decision, score_setup
+from orderflow.pipeline.replay import HistoryBuilder, ScanResult, scan_and_analyze
+from orderflow.runtime.feeds import BinanceFeed, Feed, SyntheticFeed
+from orderflow.runtime.notifier import TelegramNotifier
+
+log = logging.getLogger("orderflow.runtime")
+REFUSAL_REPEAT = timedelta(minutes=30)
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+@dataclass
+class Approval:
+    approval_id: str
+    symbol: str
+    signal: TradeSignal
+    created: datetime
+    expires: datetime
+
+
+@dataclass
+class SymbolView:
+    symbol: str
+    last_price: Decimal | None = None
+    last_trade_ts: datetime | None = None
+    live_since: datetime | None = None
+    last_scan_ts: datetime | None = None
+    result: ScanResult | None = None
+    signal: TradeSignal | None = None
+    note: str = "warming up"
+    last_refusal: tuple[tuple[str, ...], datetime] | None = None
+    next_scan: datetime | None = None
+
+
+@dataclass
+class RuntimeEvent:
+    ts: datetime
+    kind: str
+    data: dict[str, Any] = field(default_factory=dict)
+
+
+class Runtime:
+    def __init__(
+        self,
+        settings: Settings,
+        data_dir: Path,
+        config_dir: Path,
+        offline_instruments: dict[str, Instrument],
+        feed: Feed | None = None,
+        broker: Broker | None = None,
+    ) -> None:
+        self.s = settings
+        self.data_dir = data_dir
+        self.config_dir = config_dir
+        self.cal = SessionCalendar.from_settings(settings.session)
+        self.feed: Feed = feed or (
+            SyntheticFeed(settings, offline_instruments)
+            if settings.runtime.feed is FeedKind.SYNTHETIC
+            else BinanceFeed(settings, offline_instruments)
+        )
+        self._broker = broker
+        self.events: deque[RuntimeEvent] = deque(maxlen=settings.runtime.events_kept)
+        self.notifier = TelegramNotifier(settings.alerts)
+        self.views: dict[str, SymbolView] = {}
+        self.builders: dict[str, HistoryBuilder] = {}
+        self.icebergs: dict[str, IcebergDetector] = {}
+        self.approvals: dict[str, Approval] = {}
+        self.gex: dict[str, GexResult] = {}
+        self.instruments: dict[str, Instrument] = {}
+        self.engine: ExecutionEngine | None = None
+        self.paper: PaperBroker | None = None
+        self.started: datetime | None = None
+        self.phase = "starting"
+        self.equity: Decimal | None = None  # refreshed by the tick loop
+        self._step = parse_interval(settings.footprint.interval)
+        self._warmup_sessions = max(
+            settings.scanner.atr_period_sessions, max(settings.scanner.lookback_sessions) + 1
+        )
+
+    # ------------------------------------------------------------------ helpers
+
+    def now(self) -> datetime:
+        return self.feed.clock()
+
+    def emit(self, kind: str, data: dict[str, Any]) -> None:
+        self.events.append(RuntimeEvent(self.now(), kind, data))
+        self.notifier.notify(kind, data)
+
+    def data_path(self, rel: str | None) -> str | None:
+        if rel is None:
+            return None
+        p = Path(rel)
+        return str(p if p.is_absolute() else self.data_dir / p)
+
+    # ------------------------------------------------------------------ start-up
+
+    async def start(self) -> None:
+        self.instruments = await self.feed.load_instruments()
+        if not self.instruments:
+            raise RuntimeError("no instruments available")
+        for sym, inst in self.instruments.items():
+            self.builders[sym] = HistoryBuilder(inst, self.s, self.cal)
+            self.icebergs[sym] = IcebergDetector(inst.key, self.s.iceberg)
+            self.views[sym] = SymbolView(sym)
+        broker = self._broker or await self._make_broker()
+        store_path = self.data_path(self.s.execution.store_path) or ":memory:"
+        news_cfg = self.s.news
+        news = load_news_calendar(news_cfg, self.config_dir) if news_cfg.calendar_path else []
+        self.engine = ExecutionEngine(
+            self.s,
+            broker,
+            StateStore(store_path),
+            self.instruments,
+            self.cal,
+            news,
+            clock=self.now,
+            on_event=self.emit,
+        )
+        report = await self.engine.start()
+        self.started = self.now()
+        self.emit("runtime_started", {
+            "mode": self.s.app.mode.value, "feed": self.s.runtime.feed.value,
+            "symbols": sorted(self.instruments), "reconcile": report["actions"],
+        })  # fmt: skip
+
+    async def _make_broker(self) -> Broker:
+        if self.s.app.mode is Mode.LIVE:
+            from orderflow.execution.binance_broker import BinanceFuturesBroker
+
+            live = BinanceFuturesBroker(self.s)
+            await live.check_account()
+            return live
+        self.paper = PaperBroker(
+            self.instruments,
+            self.s.execution.paper,
+            Decimal(str(self.s.account.paper_starting_balance)),
+        )
+        return self.paper
+
+    def _warmed_up(self) -> None:
+        self.phase = "running"
+        log.info("warm-up complete; live")
+
+    # ------------------------------------------------------------------ market data
+
+    async def on_trade(self, trade: Trade, live: bool) -> None:
+        sym = trade.instrument_key.split(":", 1)[1]
+        hb = self.builders.get(sym)
+        if hb is None:
+            return
+        hb.on_trade(trade, footprint=live)
+        view = self.views[sym]
+        view.last_price, view.last_trade_ts = trade.price, trade.ts
+        if not live:
+            return
+        if view.live_since is None:
+            view.live_since = trade.ts
+        self.icebergs[sym].on_trade(trade)
+        if self.paper is not None:
+            await self.paper.on_trade(trade)
+        if view.next_scan is None:
+            view.next_scan = trade.ts - (trade.ts - _EPOCH) % self._step + self._step
+        elif trade.ts >= view.next_scan:
+            view.next_scan = trade.ts - (trade.ts - _EPOCH) % self._step + self._step
+            await self.scan(sym)
+
+    async def on_book(self, update: BookUpdate) -> None:
+        sym = update.instrument_key.split(":", 1)[1]
+        book = self.feed.books.get(sym)
+        if book is not None and sym in self.icebergs:
+            for ev in self.icebergs[sym].on_book(book, update.ts):
+                log.info("iceberg %s @ %s (%s refreshes)", sym, ev.price, ev.refreshes)
+
+    # ------------------------------------------------------------------ scanning
+
+    async def scan(self, sym: str) -> None:
+        hb, view = self.builders[sym], self.views[sym]
+        view.last_scan_ts = self.now()
+        if len(hb.session_bars) < self._warmup_sessions:
+            view.note = f"history: {len(hb.session_bars)}/{self._warmup_sessions} sessions"
+            return
+        icebergs = list(self.icebergs[sym].events) if self.feed.has_l2 else None
+        currency = self.s.gex.symbols.get(sym)
+        result = scan_and_analyze(
+            hb.snapshot(), self.s, self.cal, icebergs, self.gex.get(currency) if currency else None
+        )
+        view.result = result
+        if result is None:
+            view.signal, view.note = None, "not at a 3D/7D low"
+            return
+        signal = score_setup(result, self.s)
+        view.signal = signal
+        view.note = signal.decision.value
+        log_decision(signal, self.data_path(self.s.scoring.decision_log_path))
+        if signal.accepted:
+            await self._on_accepted(sym, signal)
+
+    async def _on_accepted(self, sym: str, signal: TradeSignal) -> None:
+        assert self.engine is not None
+        view = self.views[sym]
+        if any(t.symbol == sym for t in self.engine.trades.values()):
+            return
+        if any(a.symbol == sym for a in self.approvals.values()):
+            return
+        live_for = (self.now() - view.live_since) if view.live_since else timedelta(0)
+        if live_for < timedelta(minutes=self.s.runtime.min_live_minutes):
+            minutes = int(live_for.total_seconds() // 60)
+            need = self.s.runtime.min_live_minutes
+            self._refused(sym, [f"order-flow warm-up: {minutes}/{need} min of live data"])
+            return
+        if self.s.runtime.require_approval:
+            now = self.now()
+            a = Approval(
+                uuid.uuid4().hex[:8],
+                sym,
+                signal,
+                now,
+                now + timedelta(seconds=self.s.runtime.approval_timeout_s),
+            )
+            self.approvals[a.approval_id] = a
+            self.emit("approval_needed", {
+                "approval_id": a.approval_id, "symbol": sym, "score": round(signal.score, 2),
+                "rr": round(signal.rr or 0, 2), "expires_s": int(self.s.runtime.approval_timeout_s),
+            })  # fmt: skip
+            return
+        _, reasons = await self.engine.submit(signal)
+        if reasons:
+            self._refused(sym, reasons)
+
+    def _refused(self, sym: str, reasons: list[str]) -> None:
+        view = self.views[sym]
+        key = tuple(reasons)
+        now = self.now()
+        if (
+            view.last_refusal
+            and view.last_refusal[0] == key
+            and now - view.last_refusal[1] < REFUSAL_REPEAT
+        ):
+            return
+        view.last_refusal = (key, now)
+        self.emit("trade_refused", {"symbol": sym, "reasons": reasons})
+
+    # ------------------------------------------------------------------ approvals
+
+    async def approve(self, approval_id: str) -> tuple[bool, str]:
+        assert self.engine is not None
+        a = self.approvals.pop(approval_id, None)
+        if a is None:
+            return False, "unknown or already handled approval"
+        if self.now() > a.expires:
+            return False, "approval expired"
+        view = self.views[a.symbol]
+        price = view.last_price
+        atr = view.result.candidate.atr if view.result is not None else None
+        if price is not None and atr is not None:
+            drift = abs(price - a.signal.entry)
+            if drift > atr * Decimal(str(self.s.runtime.max_entry_drift_atr)):
+                return (
+                    False,
+                    f"price moved {drift:.2f} since the signal (> {self.s.runtime.max_entry_drift_atr} ATR)",
+                )
+        trade, reasons = await self.engine.submit(a.signal)
+        if trade is None:
+            return False, "; ".join(reasons)
+        return True, f"submitted {trade.trade_id}"
+
+    def reject(self, approval_id: str) -> bool:
+        return self.approvals.pop(approval_id, None) is not None
+
+    def _expire_approvals(self) -> None:
+        now = self.now()
+        for k, a in list(self.approvals.items()):
+            if now > a.expires:
+                del self.approvals[k]
+                self.events.append(RuntimeEvent(now, "approval_expired", {"symbol": a.symbol}))
+
+    # ------------------------------------------------------------------ loops
+
+    async def _tick_loop(self) -> None:
+        assert self.engine is not None
+        while True:
+            await asyncio.sleep(self.s.runtime.tick_interval_s)
+            if self.phase == "running":
+                await self.engine.on_tick()
+            try:
+                self.equity = await self.engine.broker.equity()
+            except Exception as exc:  # noqa: BLE001 - display only
+                log.debug("equity refresh failed: %s", exc)
+            self._expire_approvals()
+
+    async def _reconcile_loop(self) -> None:
+        assert self.engine is not None
+        while True:
+            await asyncio.sleep(self.s.execution.reconcile_interval_s)
+            try:
+                await self.engine.reconcile()
+            except Exception as exc:  # noqa: BLE001 - keep running; next pass retries
+                log.warning("reconcile failed: %s", exc)
+
+    async def _gex_loop(self) -> None:
+        from orderflow.adapters.deribit import DeribitOptionsClient
+
+        client = DeribitOptionsClient(self.s.gex, self.s.data.http_timeout_s)
+        wanted = {self.s.gex.symbols[s] for s in self.instruments if s in self.s.gex.symbols}
+        while True:
+            for cur in sorted(wanted):
+                try:
+                    quotes, spot = await client.fetch(cur)
+                    self.gex[cur] = compute_gex(cur, quotes, spot, self.now(), self.s.gex)
+                except Exception as exc:  # noqa: BLE001 - optional context
+                    log.warning("GEX %s failed: %s", cur, exc)
+            await asyncio.sleep(self.s.gex.refresh_minutes * 60)
+
+    async def _feed_loop(self) -> None:
+        backoff = 5.0
+        while True:
+            try:
+                await self.feed.run(self.on_trade, self.on_book, self._warmed_up)
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.exception("feed failed")
+                self.emit("feed_error", {"error": f"{type(exc).__name__}: {exc}"})
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, 300.0)
+
+    async def run(self, serve_api: bool = True) -> None:
+        await self.start()
+        async with asyncio.TaskGroup() as tg:
+            tg.create_task(self._feed_loop())
+            tg.create_task(self._tick_loop())
+            tg.create_task(self._reconcile_loop())
+            tg.create_task(self.notifier.run())
+            if self.s.gex.enabled and isinstance(self.feed, BinanceFeed):
+                tg.create_task(self._gex_loop())
+            if self.s.app.mode is Mode.LIVE and self.engine is not None:
+                from orderflow.execution.binance_broker import BinanceFuturesBroker
+
+                broker = self.engine.broker
+                if isinstance(broker, BinanceFuturesBroker):
+                    tg.create_task(broker.run_user_stream(self.engine.reconcile))
+            if serve_api:
+                from orderflow.runtime.api import serve
+
+                tg.create_task(serve(self))

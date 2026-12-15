@@ -1,0 +1,15 @@
+logs/
+data/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.env
+*.egg-info/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+dist/

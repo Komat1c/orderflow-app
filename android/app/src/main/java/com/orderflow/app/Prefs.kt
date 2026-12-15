@@ -1,0 +1,93 @@
+package com.orderflow.app
+
+import android.content.Context
+import android.content.SharedPreferences
+import java.io.File
+import java.security.SecureRandom
+
+/**
+ * User settings, kept in app-private storage (other apps cannot read it on a
+ * non-rooted phone). Secrets are handed to the Python engine as environment
+ * variables, never written into the YAML files.
+ */
+object Prefs {
+    private const val NAME = "orderflow"
+    const val API_PORT = 8765
+    private val SYMBOL_RE = Regex("^[A-Z0-9]{3,20}$")
+
+    private fun sp(ctx: Context): SharedPreferences = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+
+    fun token(ctx: Context): String {
+        val p = sp(ctx)
+        p.getString("api_token", null)?.let { return it }
+        val bytes = ByteArray(24).also { SecureRandom().nextBytes(it) }
+        val t = bytes.joinToString("") { "%02x".format(it) }
+        p.edit().putString("api_token", t).apply()
+        return t
+    }
+
+    fun get(ctx: Context, key: String, default: String = ""): String = sp(ctx).getString(key, default) ?: default
+    fun flag(ctx: Context, key: String, default: Boolean): Boolean = sp(ctx).getBoolean(key, default)
+
+    fun save(ctx: Context, values: Map<String, Any>) {
+        val e = sp(ctx).edit()
+        for ((k, v) in values) {
+            when (v) {
+                is Boolean -> e.putBoolean(k, v)
+                else -> e.putString(k, v.toString().trim())
+            }
+        }
+        e.apply()
+    }
+
+    fun isLive(ctx: Context) = get(ctx, "mode", "paper") == "live"
+
+    fun symbols(ctx: Context): List<String> =
+        get(ctx, "symbols", "BTCUSDT,ETHUSDT,SOLUSDT").split(",")
+            .map { it.trim().uppercase() }.filter { SYMBOL_RE.matches(it) }.distinct()
+
+    /** Environment for the Python process (read before the engine imports its config). */
+    fun env(ctx: Context): Map<String, String> {
+        val out = mutableMapOf("ORDERFLOW_API_TOKEN" to token(ctx))
+        get(ctx, "binance_key").takeIf { it.isNotEmpty() }?.let { out["BINANCE_API_KEY"] = it }
+        get(ctx, "binance_secret").takeIf { it.isNotEmpty() }?.let { out["BINANCE_API_SECRET"] = it }
+        get(ctx, "telegram_token").takeIf { it.isNotEmpty() }?.let { out["TELEGRAM_BOT_TOKEN"] = it }
+        get(ctx, "telegram_chat").takeIf { it.isNotEmpty() }?.let { out["TELEGRAM_CHAT_ID"] = it }
+        if (isLive(ctx)) out["ORDERFLOW_ALLOW_LIVE"] = "yes"
+        return out
+    }
+
+    fun configDir(ctx: Context) = File(ctx.filesDir, "config")
+    fun dataDir(ctx: Context) = File(ctx.filesDir, "data")
+    fun overridesFile(ctx: Context) = File(configDir(ctx), "overrides.yaml")
+
+    /** Copy the bundled config (assets/config) to app storage, refreshing it on every start. */
+    fun installConfig(ctx: Context) {
+        val dir = configDir(ctx).apply { mkdirs() }
+        dataDir(ctx).mkdirs()
+        for (name in ctx.assets.list("config") ?: emptyArray()) {
+            ctx.assets.open("config/$name").use { input ->
+                File(dir, name).outputStream().use { input.copyTo(it) }
+            }
+        }
+    }
+
+    /** The user's choices, layered over settings.yaml by the engine. */
+    fun writeOverrides(ctx: Context) {
+        val symbols = symbols(ctx).joinToString(", ")
+        val yaml = buildString {
+            appendLine("# Written by the app's settings screen. Edits here are overwritten.")
+            appendLine("app: {mode: ${if (isLive(ctx)) "live" else "paper"}}")
+            appendLine("execution: {binance: {use_testnet: ${flag(ctx, "testnet", true)}}}")
+            appendLine("runtime:")
+            appendLine("  require_approval: ${flag(ctx, "approval", false)}")
+            appendLine("  feed: ${if (flag(ctx, "demo", false)) "synthetic" else "binance"}")
+            appendLine("  api_port: $API_PORT")
+            appendLine("universe:")
+            appendLine("  - {venue: binance_usdm, symbols: [$symbols]}")
+            appendLine("  - {venue: bybit_linear, symbols: []}")
+        }
+        configDir(ctx).mkdirs()
+        overridesFile(ctx).writeText(yaml)
+    }
+}

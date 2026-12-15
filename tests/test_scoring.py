@@ -1,0 +1,224 @@
+"""Module 8. Starts from a real synthetic scan just after a failed sweep (R:R ~3.5,
+score too low) and adds or removes evidence to exercise every component and veto."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from datetime import timedelta
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from orderflow.core.config import RrBasis, ScoringSettings, ValidationError
+from orderflow.core.models import Instrument, Side
+from orderflow.core.sessions import SessionCalendar
+from orderflow.modules.absorption import AbsorptionEvent, AbsorptionStatus
+from orderflow.modules.amt import LowBehavior, MarketState
+from orderflow.modules.exhaustion import ExhaustionResult
+from orderflow.modules.footprint import Divergence, DivergenceKind
+from orderflow.modules.gex import compute_gex
+from orderflow.modules.scanner import SweepTag
+from orderflow.modules.scoring import Decision, log_decision, score_setup
+from orderflow.modules.volume_nodes import NodeKind, VolumeNode
+from orderflow.pipeline.replay import ScanResult
+from orderflow.sim.synthetic_options import synthetic_chain
+
+from .test_scan_end_to_end import S, run
+
+D = Decimal
+SWEEP = [(0, 100000), (2, 99400), (2.4, 98800), (2.75, 99400), (6, 99800)]
+
+
+@pytest.fixture(scope="module")
+def base(btc_module: Instrument) -> ScanResult:
+    cal = SessionCalendar.from_settings(S.session)
+    r = run(cal, btc_module, SWEEP, 2.6)
+    assert r is not None and r.context is not None
+    return r
+
+
+@pytest.fixture(scope="module")
+def btc_module() -> Instrument:
+    from orderflow.core.models import AssetClass, Venue
+
+    return Instrument(
+        "BTCUSDT", Venue.BINANCE_USDM, AssetClass.CRYPTO_PERP, D("0.1"), D("0.001"), D("100")
+    )
+
+
+def with_evidence(r: ScanResult) -> ScanResult:
+    """Add the order-flow and gamma evidence a textbook reversal would show."""
+    c = r.candidate
+    low = c.session_low
+    assert low is not None and r.absorption and r.order_flow
+    ab = AbsorptionEvent(
+        Side.BUY,
+        c.ts - timedelta(minutes=20),
+        low,
+        low + 4,
+        D(40),
+        6.0,
+        0.9,
+        low - 4,
+        low,
+        2,
+        AbsorptionStatus.CONFIRMED,
+        True,
+    )
+    div = Divergence(
+        DivergenceKind.BULLISH, c.ts - timedelta(hours=1), c.ts, low + 300, low, D(-50), D(-20)
+    )
+    ex = ExhaustionResult(Side.SELL, 0.9, {}, 4, low, 3, True, ("test",))
+    now = c.ts
+    gex = compute_gex(
+        "BTC",
+        synthetic_chain(now, float(c.last_price) * 1.0, put_peak=float(low) / float(c.last_price)),
+        c.last_price,
+        now,
+        S.gex.model_copy(update={"dealer_put_sign": 1}),
+    )
+    return replace(
+        r,
+        absorption=replace(r.absorption, latest_bid_absorption=ab),
+        order_flow=replace(r.order_flow, divergences=(div,)),
+        exhaustion=ex,
+        gex=gex,
+        gex_note=None,
+    )
+
+
+def test_base_scan_is_rejected_on_score_only(base: ScanResult) -> None:
+    s = score_setup(base, S)
+    assert s.decision is Decision.REJECT
+    assert s.rejections == (f"score {s.score:.2f} below {S.scoring.min_score}",)
+    assert s.components["failed_sweep"] == 1.0 and s.components["gamma"] is None
+    assert s.coverage == pytest.approx(0.9)  # gamma weight 0.1 unavailable
+    assert s.rr is not None and s.rr > 3
+
+
+def test_textbook_reversal_is_accepted(base: ScanResult) -> None:
+    s = score_setup(with_evidence(base), S)
+    assert s.decision is Decision.ACCEPT, s.rejections
+    assert s.score >= 0.8 and s.coverage == 1.0 and s.rr is not None and s.rr >= 2
+    assert s.components["absorption"] == 1.0 and s.components["divergence"] == 1.0
+    assert s.components["gamma"] == 1.0  # positive regime + at the put wall
+    assert s.stop is not None and s.stop < base.candidate.session_low  # type: ignore[operator]
+    assert s.entry > base.candidate.last_price  # slippage paid on entry
+    assert [t.allocation for t in s.targets] == pytest.approx(
+        [
+            a / sum(S.scoring.target_allocations[: len(s.targets)])
+            for a in S.scoring.target_allocations[: len(s.targets)]
+        ]
+    )
+    assert all(t.price > s.entry for t in s.targets)
+    assert "ACCEPT BTCUSDT long" in s.summary()
+
+
+def test_still_below_low_is_vetoed(base: ScanResult) -> None:
+    w = max(base.candidate.windows, key=lambda x: x.sessions)
+    below = replace(w, reclaimed=False, sweep=SweepTag.PENDING)
+    cand = replace(base.candidate, windows=(below,))
+    s = score_setup(with_evidence(replace(base, candidate=cand)), S)
+    assert s.decision is Decision.REJECT and any("still below" in x for x in s.rejections)
+    assert s.components["failed_sweep"] == 0.0
+
+
+def test_trap_and_untested_credit(base: ScanResult) -> None:
+    w = max(base.candidate.windows, key=lambda x: x.sessions)
+    trap = replace(base.candidate, windows=(replace(w, sweep=SweepTag.FOLLOW_THROUGH),))
+    assert score_setup(replace(base, candidate=trap), S).components["failed_sweep"] == 0.6
+    untested = replace(
+        base.candidate, windows=(replace(w, swept=False, sweep=SweepTag.NONE, reclaimed=False),)
+    )
+    assert score_setup(replace(base, candidate=untested), S).components["failed_sweep"] == 0.3
+
+
+def test_initiative_acceptance_is_vetoed(base: ScanResult) -> None:
+    assert base.context is not None
+    wins = tuple(
+        replace(w, low_auction=replace(w.low_auction, behavior=LowBehavior.INITIATIVE))
+        for w in base.context.windows
+    )
+    r = with_evidence(replace(base, context=replace(base.context, windows=wins)))
+    s = score_setup(r, S)
+    assert any("initiative" in x for x in s.rejections) and s.components["value_reclaim"] == 0.0
+
+
+def test_imbalance_down_penalty(base: ScanResult) -> None:
+    assert base.context is not None
+    wins = tuple(replace(w, state=MarketState.IMBALANCE_DOWN) for w in base.context.windows)
+    r = with_evidence(base)
+    plain = score_setup(r, S).score
+    penalised = score_setup(replace(r, context=replace(base.context, windows=wins)), S).score
+    assert penalised == pytest.approx(plain * S.scoring.imbalance_down_penalty)
+
+
+def _lvn(zone_low: Decimal) -> VolumeNode:
+    return VolumeNode(NodeKind.LVN, 0, zone_low + 5, zone_low, zone_low + 10, 0.2, 0.5)
+
+
+def test_stop_behind_lvn_and_fallbacks(base: ScanResult) -> None:
+    r = with_evidence(base)
+    low = base.candidate.session_low
+    assert low is not None and r.volume_levels
+    near = replace(r, volume_levels=(replace(r.volume_levels[0], lvns=(_lvn(low + 20),)),))
+    s = score_setup(near, S)
+    assert s.stop_basis is not None and s.stop_basis.startswith("below LVN")
+    assert s.components["invalidation"] == 1.0
+    far = replace(r, volume_levels=(replace(r.volume_levels[0], lvns=(_lvn(low - 3000),)),))
+    s_far = score_setup(far, S)
+    assert s_far.stop_basis is not None and "today's low" in s_far.stop_basis
+    assert s_far.components["invalidation"] == 0.5
+
+
+def test_tiny_stop_is_widened_and_wide_stop_rejected(base: ScanResult) -> None:
+    r = with_evidence(base)
+    c = r.candidate
+    hugging = replace(r, candidate=replace(c, session_low=c.last_price - 1))
+    s = score_setup(hugging, S)
+    assert s.stop_basis is not None and "widened" in s.stop_basis
+    assert s.entry - s.stop >= c.atr * D(str(S.scoring.min_stop_atr)) - D("0.1")  # type: ignore[operator]
+    far_low = replace(r, candidate=replace(c, session_low=c.last_price - c.atr))
+    assert any("stop too wide" in x for x in score_setup(far_low, S).rejections)
+
+
+def test_rr_basis_first_is_more_conservative(base: ScanResult) -> None:
+    r = with_evidence(base)
+    weighted = score_setup(r, S)
+    first_cfg = S.model_copy(
+        update={"scoring": S.scoring.model_copy(update={"rr_basis": RrBasis.FIRST})}
+    )
+    first = score_setup(r, first_cfg)
+    assert first.rr is not None and weighted.rr is not None and first.rr < weighted.rr
+
+
+def test_no_targets_rejected(base: ScanResult) -> None:
+    cfg = S.model_copy(update={"scoring": S.scoring.model_copy(update={"min_target_atr": 50.0})})
+    s = score_setup(with_evidence(base), cfg)
+    assert s.targets == () and "no target above the entry" in s.rejections and s.rr is None
+
+
+def test_decision_log_jsonl(base: ScanResult, tmp_path: Path) -> None:
+    s = score_setup(with_evidence(base), S)
+    path = tmp_path / "logs" / "decisions.jsonl"
+    log_decision(s, str(path))
+    log_decision(score_setup(base, S), str(path))
+    rows = [json.loads(x) for x in path.read_text().splitlines()]
+    assert [r["decision"] for r in rows] == ["accept", "reject"]
+    assert rows[0]["targets"][0]["label"] and rows[1]["rejections"]
+
+
+def test_config_guards() -> None:
+    raw = S.scoring.model_dump()
+    for bad in (
+        {"weights": {"failed_sweep": 1}},
+        {"directions": ["long", "short"]},
+        {"target_allocations": [0.5, 0.5]},
+        {"target_allocations": [0.5, 0.3, 0.3]},
+        {"min_stop_atr": 1.0},
+        {"gamma_credit": {"positive": 1}},
+    ):
+        with pytest.raises(ValidationError):
+            ScoringSettings.model_validate({**raw, **bad})

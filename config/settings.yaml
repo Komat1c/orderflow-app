@@ -1,0 +1,301 @@
+# orderflow-app settings. Every threshold lives here; code has no magic numbers.
+# Secrets (API keys, DB passwords) are NEVER stored here: only the names of the
+# environment variables that hold them.
+
+app:
+  mode: paper                 # backtest | paper | live  (live also needs ORDERFLOW_ALLOW_LIVE=yes)
+  log_level: INFO
+  log_json: false
+
+session:
+  # A crypto "day" for profiles, initial balance and 3D/7D lows.
+  # Africa/Cairo follows Egypt's DST rules automatically (UTC+2 winter, UTC+3 summer),
+  # so some sessions are 23h or 25h long. That is intended.
+  timezone: Africa/Cairo
+  start_time: "00:00"
+
+universe:
+  - venue: binance_usdm
+    symbols: [BTCUSDT, ETHUSDT, SOLUSDT]
+  - venue: bybit_linear
+    symbols: []
+
+data:
+  binance_usdm:
+    # Verify these against Binance's current docs before running live; they change.
+    ws_base_url: wss://fstream.binance.com/stream
+    rest_base_url: https://fapi.binance.com
+    depth_snapshot_limit: 1000
+    depth_update_speed_ms: 100
+    exchange_info_path: /fapi/v1/exchangeInfo
+    depth_path: /fapi/v1/depth
+  bybit_linear:
+    ws_url: wss://stream.bybit.com/v5/public/linear
+    orderbook_depth: 50
+    ping_interval_s: 20
+  reconnect:
+    initial_backoff_s: 1.0
+    max_backoff_s: 60.0
+    backoff_multiplier: 2.0
+  http_timeout_s: 10.0
+  max_buffered_depth_events: 5000   # buffered diffs while waiting for a REST snapshot
+
+bus:
+  queue_size: 100000
+  overflow_policy: drop_oldest      # drop_oldest | block
+
+storage:
+  dsn_env: TIMESCALE_DSN            # e.g. postgresql://user:pass@localhost:5432/orderflow
+  batch_size: 5000
+  flush_interval_s: 1.0
+  book_snapshot_interval_s: 1.0     # how often the top of the L2 book is persisted
+  book_snapshot_levels: 20
+
+bars:
+  intervals: ["1m", "5m", "15m", "30m", "1h", "4h"]
+  align: session                    # session: bars restart at each Cairo day start | utc
+  session_bars: true                # also build one bar per Cairo session
+
+account:
+  paper_starting_balance: 25000
+  quote_currency: USDT
+
+risk:
+  risk_per_trade_pct: 0.5
+  risk_per_trade_ceiling_pct: 2.0   # config is rejected if risk_per_trade_pct exceeds this
+  max_daily_loss_pct: 2.0
+  max_open_trades: 3
+  max_trades_per_day: 6
+
+# ---------------------------------------------------------------- module 1: low scanner
+scanner:
+  lookback_sessions: [3, 7]           # reference low = lowest low of the last N COMPLETED sessions
+  atr_period_sessions: 14             # ATR on Cairo session bars
+  atr_method: wilder                  # wilder | sma
+  at_low_mode: atr                    # atr | ticks
+  at_low_atr_fraction: 0.15           # "at low" = last price within 0.15 x ATR of the reference low
+  at_low_ticks: 20                    # used when at_low_mode = ticks
+  follow_through_atr_fraction: 0.25   # extension below the low that counts as follow-through
+  follow_through_min_closes: 3        # ...or this many consecutive intraday closes below it
+  intraday_interval: 5m               # bars used for sweep and RVOL logic
+  rvol_lookback_sessions: 20          # RVOL = volume so far vs same elapsed time in prior sessions
+  min_rvol: 0.0                       # drop candidates below this RVOL (0 = keep all)
+
+# ---------------------------------------------------------------- module 2: auction context
+profile:
+  row_atr_fraction: 0.01              # profile row height = 1% of daily ATR, rounded to ticks
+  row_ticks_override: {}              # e.g. {BTCUSDT: 100} to pin row height per symbol
+  value_area_pct: 70
+  tpo_period: 30m
+  initial_balance_periods: 2          # first hour of the Cairo session
+  min_tail_rows: 2                    # >= this many single-print rows at an extreme = excess
+  poor_extreme_min_tpos: 2            # extreme row touched by >= this many periods = poor high/low
+  single_print_min_rows: 2            # internal single-print zones shorter than this are ignored
+
+amt:
+  day_type:
+    nontrend_max_range_atr: 0.5       # session range below 0.5 x ATR = non-trend day
+    normal_max_range_ib_ratio: 1.15   # range <= 1.15 x IB = normal day
+    trend_min_range_ib_ratio: 2.0     # one-sided extension to >= 2 x IB plus close at extreme = trend
+    close_extreme_fraction: 0.2       # "close at extreme" = within 20% of range from high/low
+    double_distribution_min_single_rows: 3
+  opening:
+    anchor_time: null                 # null = Cairo session start; or e.g. "16:30" for US cash open
+    window_minutes: 30
+    bar_interval: 5m
+    drive_min_atr: 0.15               # net move from open needed to call a drive
+    drive_max_adverse_atr: 0.05       # open-drive: max move against the drive
+    first_move_min_atr: 0.05          # first excursion that defines the initial direction
+    reverse_min_atr: 0.05             # open-rejection-reverse: close this far through the open
+    reference_tolerance_atr: 0.05     # how close to prior high/low/VAH/VAL counts as a test
+  market_state:
+    va_overlap_min: 0.5               # consecutive value areas overlapping >= 50% = balanced pair
+    balance_min_fraction: 0.6         # >= 60% balanced pairs in the window = balance
+  acceptance:
+    min_periods_closed_beyond: 2      # TPO periods closing below the low = acceptance (initiative)
+
+# ---------------------------------------------------------------- module 3: volume nodes
+volume_nodes:
+  smoothing_rows: 3                   # centred moving average over profile rows (odd)
+  min_prominence_pct: 0.15            # a node must stand out by >= 15% of the profile's peak
+  hvn_min_volume_ratio: 1.2           # HVN: smoothed volume >= 1.2 x mean row volume
+  lvn_max_volume_ratio: 0.6           # LVN: smoothed volume <= 0.6 x mean row volume
+  edge_exclusion_rows: 3              # ignore LVNs this close to the profile edges (those are tails)
+  max_nodes_per_side: 3               # nodes reported above and below price
+  naked_poc_lookback_sessions: 20
+  naked_poc_touch_tolerance_ticks: 0  # a later session within this many ticks "touches" the POC
+
+# ---------------------------------------------------------------- module 4: footprint
+footprint:
+  interval: 5m                        # execution timeframe
+  row_atr_fraction: 0.002             # level height = 0.2% of daily ATR (BTC ~ $4), set per session
+  row_ticks_override: {}              # e.g. {BTCUSDT: 50}
+  imbalance_ratio: 3.0                # diagonal imbalance: 300%
+  min_stacked_levels: 3               # 3+ consecutive imbalances = stacked
+  min_imbalance_level_volume_ratio: 0.1   # imbalanced level must hold >= 10% of the bar's mean level volume
+  cvd_reset: session                  # session: CVD restarts at each Cairo day | none
+  large_trade_multiple: 10.0          # large market order = size >= 10 x EWMA trade size...
+  large_trade_ewma_alpha: 0.01
+  large_trade_min_notional: 50000     # ...and notional >= this (quote currency)
+  max_large_trades_kept_per_bar: 20   # largest prints kept for display; totals count all
+  divergence_lookback_bars: 48        # 4h of 5m bars
+  pivot_left_bars: 3                  # swing low/high needs 3 higher/lower bars before...
+  pivot_right_bars: 1                 # ...and 1 after (0 = the latest bar can be a pivot)
+  keep_bars: 300                      # footprint bars held in memory per instrument
+
+# ---------------------------------------------------------------- module 5: absorption
+absorption:
+  min_volume_multiple: 3.0            # aggressive volume at the level >= 3 x average level volume
+  reference_bars: 48                  # average level volume over the previous 48 footprint bars
+  min_reference_bars: 6               # need at least this many to compute the average
+  min_aggressor_share: 0.65           # sellers must be >= 65% of the level's volume (mirror for highs)
+  extreme_zone_levels: 2              # level must be within 2 levels of the bar's low (or high)
+  penetration_unit: levels            # levels | ticks
+  max_penetration: 1                  # price may trade at most 1 level beyond the absorption level
+  confirm_bars: 2                     # following bars that must hold before the event is confirmed
+  lookback_bars: 24                   # bars searched for events (2h on 5m)
+
+iceberg:                              # needs live L2 data; historical replays report "no L2"
+  min_executed_multiple: 2.0          # traded at the price >= 2 x the largest size ever displayed there
+  min_refreshes: 2                    # displayed size went back up after being hit, at least twice
+  min_executed_notional: 25000        # quote currency
+  match_window_bars: 2                # iceberg within the absorption bar or the next 2 bars confirms it
+  max_events_kept: 200
+
+# ---------------------------------------------------------------- module 6: exhaustion
+exhaustion:
+  lookback_bars: 24                   # footprint bars searched for the push (2h on 5m)
+  min_pushes: 3                       # new-low bars needed to judge a trend in volume/range
+  max_pushes: 5                       # compare only the last 5 pushes
+  max_bars_since_extreme: 6           # the extreme must be this recent, or the score is 0
+  volume_full_decline: 0.5            # last push with 50% less aggressive volume than the first = full credit
+  range_full_decline: 0.5             # same for bar range
+  print_full_ratio: 0.2               # volume at the extreme level <= 20% of the bar's mean level = full credit
+  print_zero_ratio: 1.0               # ...>= 100% = no credit (linear in between)
+  delta_improvement_weight: 0.5       # credit for steadily improving bar delta when no swing divergence exists
+  weights: {volume: 0.3, print: 0.2, divergence: 0.3, range: 0.2}
+
+# ---------------------------------------------------------------- module 7: gamma exposure
+gex:
+  enabled: true
+  symbols: {BTCUSDT: BTC, ETHUSDT: ETH}   # only these have liquid options (Deribit)
+  rest_base_url: https://www.deribit.com/api/v2
+  book_summary_path: /public/get_book_summary_by_currency
+  index_price_path: /public/get_index_price
+  refresh_minutes: 15                 # open interest moves slowly
+  max_staleness_minutes: 60           # older snapshots are ignored by scoring
+  expiry_hour_utc: 8                  # Deribit options expire 08:00 UTC
+  # Dealer positioning assumption (sign of dealer gamma per option type).
+  # Default = equity-market convention: customers sell calls (dealers long calls, +1)
+  # and buy puts (dealers short puts, -1). Crypto flow is less one-sided; see README.
+  dealer_call_sign: 1
+  dealer_put_sign: -1
+  max_days_to_expiry: 60
+  min_hours_to_expiry: 1              # skip options this close to expiry (gamma blows up)
+  profile_range_pct: 0.15             # gamma profile computed for spot +/- 15%...
+  profile_step_pct: 0.0025            # ...in 0.25% steps (used to find the zero-gamma flip)
+  neutral_band_ratio: 0.05            # |net GEX| < 5% of gross GEX = neutral regime
+  top_strikes: 10                     # strikes kept for display
+
+# ---------------------------------------------------------------- module 8: scoring
+scoring:
+  directions: [long]                  # reversal longs at 3D/7D lows (shorts not implemented)
+  min_score: 0.6                      # weighted score needed to trade
+  min_coverage: 0.7                   # share of total weight that must be computable
+  min_rr: 2.0                         # reject below 2:1 (after fees and slippage)
+  rr_basis: weighted                  # weighted: allocation-weighted targets | first: target 1 only
+  weights:
+    failed_sweep: 0.20                # swept the low, no follow-through, reclaimed
+    excess: 0.05                      # buying tail at today's low (a poor low turned into excess)
+    absorption: 0.15                  # passive buyers absorbed selling at the low
+    exhaustion: 0.15                  # module 6 score
+    divergence: 0.10                  # bullish CVD divergence
+    value_reclaim: 0.15               # responsive at the low, VAL reclaimed
+    gamma: 0.10                       # positive gamma / near the put wall (BTC, ETH only)
+    invalidation: 0.10                # a clean LVN to hide the stop behind
+  trap_credit: 0.6                    # follow-through below the low, then reclaimed
+  at_low_untested_credit: 0.3         # at the low but not swept yet
+  absorption_pending_credit: 0.6
+  iceberg_bonus: 0.2
+  absorption_max_distance_atr: 0.25   # absorption must sit within 0.25 ATR of today's low
+  exhaustion_partial_factor: 0.8      # discount when exhaustion had too few pushes
+  responsive_credit: 0.6
+  val_reclaim_bonus: 0.4
+  undetermined_credit: 0.3
+  gamma_credit: {positive: 0.7, neutral: 0.4, negative: 0.1}
+  put_wall_near_atr: 0.25             # within 0.25 ATR of the put wall earns the bonus
+  put_wall_bonus: 0.3
+  imbalance_down_penalty: 0.8         # score multiplier when value has been migrating down
+  entry: market                       # enter at the current price when the signal fires
+  stop_buffer_atr: 0.05               # stop goes this far beyond the LVN zone / swept low
+  min_stop_atr: 0.10                  # tighter stops are widened to this (noise floor)
+  max_stop_atr: 0.60                  # wider stops reject the trade
+  target_sources: [poc, vah, hvn, naked_poc, call_wall]
+  min_target_atr: 0.15                # ignore targets closer than this to the entry
+  merge_targets_atr: 0.05             # targets closer together than this merge into one
+  max_targets: 3
+  target_allocations: [0.5, 0.3, 0.2] # position share closed at each target
+  fee_rate_round_trip: 0.001          # 0.05% taker in and out (Binance USD-M base tier)
+  slippage_ticks: 5                   # per side
+  decision_log_path: logs/decisions.jsonl   # null to disable
+
+# ---------------------------------------------------------------- module 9: execution
+# Risk limits live in the `risk:` section above (0.5% per trade, 2% daily loss, 3 open, 6/day).
+execution:
+  client_id_prefix: "of"              # tags our orders on the exchange (never touch others)
+  entry_timeout_s: 30                 # cancel an entry that has not filled by then
+  reconcile_interval_s: 30            # compare our state with the exchange this often
+  move_stop_to_breakeven_after_targets: 1   # after target 1 fills, stop -> entry (0 = never)
+  breakeven_offset_ticks: 20          # ...plus this much, to cover fees
+  stop_working_type: MARK_PRICE       # trigger stops on mark price (fewer wick stop-outs)
+  stop_price_protect: true
+  orphan_position_action: alert       # a position we did not open: alert | flatten
+  kill_switch_flatten: true           # kill switch also closes open positions
+  daily_loss_action: block_new        # at the daily loss limit: block_new | flatten
+  max_leverage: 3                     # position notional capped at 3 x equity
+  store_path: data/state.sqlite       # trades, orders, kill switch, daily stats
+  paper:
+    slippage_ticks: 5                 # market and stop fills, per side
+    limit_fill_through_ticks: 1       # a limit fills only when price trades 1 tick through it
+    taker_fee_rate: 0.0005
+    maker_fee_rate: 0.0002
+    partial_fill_ratio: 1.0           # <1 splits fills, to exercise partial-fill handling
+  binance:
+    use_testnet: true                 # live mode talks to the Binance futures TESTNET by default
+    rest_base_url: https://fapi.binance.com
+    ws_base_url: wss://fstream.binance.com/ws
+    testnet_rest_base_url: https://testnet.binancefuture.com
+    testnet_ws_base_url: wss://stream.binancefuture.com/ws
+    api_key_env: BINANCE_API_KEY      # names of env variables, never the keys themselves
+    api_secret_env: BINANCE_API_SECRET
+    recv_window_ms: 5000
+    listen_key_keepalive_min: 30
+
+news:
+  calendar_path: config/news_calendar.yaml
+  default_before_minutes: 30          # no new trades from 30 min before...
+  default_after_minutes: 30           # ...to 30 min after a high-impact event
+
+# ---------------------------------------------------------------- runtime (phone / always-on)
+runtime:
+  feed: binance                       # binance | synthetic (offline demo, no network)
+  api_host: 127.0.0.1                 # local only; every request needs the token below
+  api_port: 8765
+  api_token_env: ORDERFLOW_API_TOKEN
+  warmup_days: 22                     # 1m klines downloaded at start to rebuild history
+  min_live_minutes: 60                # live order flow needed before any new trade
+  require_approval: false             # true: accepted setups wait for your tap in the app
+  approval_timeout_s: 120             # unapproved setups expire after this
+  max_entry_drift_atr: 0.10           # on approval, refuse if price moved > 0.1 ATR since the signal
+  tick_interval_s: 1.0                # housekeeping cadence (timeouts, daily loss)
+  synthetic_speed: 600                # synthetic feed: market seconds per real second
+  synthetic_history_days: 22
+  events_kept: 200
+
+alerts:
+  telegram_token_env: TELEGRAM_BOT_TOKEN
+  telegram_chat_id_env: TELEGRAM_CHAT_ID
+  events: [runtime_started, approval_needed, trade_submitted, trade_opened, target_hit,
+           trade_closed, trade_refused, stop_failed, critical, kill_switch, daily_loss_limit,
+           orphan_position, reconciled, feed_error]
+  min_interval_s: 1.0

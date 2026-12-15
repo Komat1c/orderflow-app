@@ -1,0 +1,126 @@
+package com.orderflow.app
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.os.Bundle
+import android.text.InputType
+import android.view.View
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Switch
+import android.widget.TextView
+import android.widget.Toast
+
+/**
+ * Keys, alerts and mode. Saving restarts the bot so the engine picks the changes up.
+ * Live trading needs an explicit typed confirmation, on top of the testnet default.
+ */
+class SettingsActivity : Activity() {
+    private lateinit var key: EditText
+    private lateinit var secret: EditText
+    private lateinit var tgToken: EditText
+    private lateinit var tgChat: EditText
+    private lateinit var symbols: EditText
+    private lateinit var live: Switch
+    private lateinit var testnet: Switch
+    private lateinit var approval: Switch
+    private lateinit var demo: Switch
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 32, 40, 64) }
+
+        fun label(text: String, small: Boolean = false) = col.addView(TextView(this).apply {
+            this.text = text
+            textSize = if (small) 13f else 16f
+            setPadding(0, if (small) 4 else 28, 0, 4)
+        })
+        fun field(hint: String, value: String, secretField: Boolean = false) = EditText(this).apply {
+            this.hint = hint
+            setText(value)
+            isSingleLine = true
+            inputType = if (secretField) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                        else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            col.addView(this)
+        }
+        fun switch(text: String, on: Boolean) = Switch(this).apply {
+            this.text = text; isChecked = on; textSize = 15f; setPadding(0, 16, 0, 16); col.addView(this)
+        }
+
+        label("Trading mode")
+        demo = switch("Demo data (offline, synthetic market)", Prefs.flag(this, "demo", false))
+        live = switch("LIVE trading (real orders)", Prefs.isLive(this))
+        testnet = switch("Use Binance TESTNET for live orders", Prefs.flag(this, "testnet", true))
+        approval = switch("Ask me before every trade", Prefs.flag(this, "approval", false))
+        label("Paper mode uses live prices and simulated fills. Live mode places real orders " +
+              "(on the testnet unless you turn it off).", small = true)
+
+        label("Binance API (futures, one-way mode)")
+        key = field("API key", Prefs.get(this, "binance_key"))
+        secret = field("API secret", Prefs.get(this, "binance_secret"), secretField = true)
+        label("Only needed for live mode. Enable futures trading on the key, never withdrawals, " +
+              "and restrict it to your IP if you can.", small = true)
+
+        label("Telegram alerts")
+        tgToken = field("Bot token (from @BotFather)", Prefs.get(this, "telegram_token"), secretField = true)
+        tgChat = field("Chat id", Prefs.get(this, "telegram_chat"))
+
+        label("Symbols (Binance USD-M perpetuals)")
+        symbols = field("BTCUSDT,ETHUSDT,SOLUSDT", Prefs.get(this, "symbols", "BTCUSDT,ETHUSDT,SOLUSDT"))
+
+        col.addView(Button(this).apply {
+            text = "Save and restart bot"
+            setOnClickListener { save() }
+        })
+        col.addView(TextView(this).apply {
+            text = "Version ${packageManager.getPackageInfo(packageName, 0).versionName}"
+            textSize = 12f
+            setPadding(0, 24, 0, 0)
+            visibility = View.VISIBLE
+        })
+        setContentView(ScrollView(this).apply { addView(col) })
+    }
+
+    private fun save() {
+        val wantsLive = live.isChecked && !demo.isChecked
+        if (wantsLive && (key.text.isBlank() || secret.text.isBlank())) {
+            Toast.makeText(this, "Live mode needs a Binance API key and secret", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (wantsLive && !Prefs.isLive(this)) {
+            val confirm = EditText(this).apply { hint = "Type LIVE" }
+            val where = if (testnet.isChecked) "the Binance TESTNET" else "your REAL Binance account"
+            AlertDialog.Builder(this)
+                .setTitle("Enable live trading?")
+                .setMessage("The bot will place orders on $where by itself. Type LIVE to confirm.")
+                .setView(confirm)
+                .setPositiveButton("Enable") { _, _ ->
+                    if (confirm.text.toString().trim() == "LIVE") persist(true)
+                    else Toast.makeText(this, "Not confirmed: staying in paper mode", Toast.LENGTH_LONG).show()
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+            return
+        }
+        persist(wantsLive)
+    }
+
+    private fun persist(liveMode: Boolean) {
+        Prefs.save(this, mapOf(
+            "mode" to if (liveMode) "live" else "paper",
+            "testnet" to testnet.isChecked,
+            "approval" to approval.isChecked,
+            "demo" to demo.isChecked,
+            "binance_key" to key.text.toString(),
+            "binance_secret" to secret.text.toString(),
+            "telegram_token" to tgToken.text.toString(),
+            "telegram_chat" to tgChat.text.toString(),
+            "symbols" to symbols.text.toString(),
+        ))
+        Prefs.writeOverrides(this)
+        Toast.makeText(this, "Saved. Restarting…", Toast.LENGTH_SHORT).show()
+        TradingService.stopProcess(this, relaunch = true)
+    }
+}
