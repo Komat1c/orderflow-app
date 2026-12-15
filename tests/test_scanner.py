@@ -154,7 +154,7 @@ def test_insufficient_history_is_skipped(cairo: SessionCalendar, btc: Instrument
 
 def test_relative_volume_is_time_matched(cairo: SessionCalendar) -> None:
     bars = []
-    for back in range(1, 4):  # three prior sessions: 2 units per bar in the first hour
+    for back in (3, 2, 1):  # three prior sessions (time order): 2 units per bar in the first hour
         bars += five_min(cairo.session(TODAY - timedelta(days=back)).start, [100] * 24, volume=2)
     today = five_min(cairo.session(TODAY).start, [100] * 6, volume=4)  # 30 min in, 4 per bar
     rv = relative_volume(cairo, bars + today, today[-1].end, 3)

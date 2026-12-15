@@ -22,9 +22,10 @@ For each instrument:
 from __future__ import annotations
 
 import logging
+from bisect import bisect_left
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import datetime
 from decimal import Decimal
 from enum import Enum
 
@@ -108,24 +109,32 @@ def _max_consecutive(flags: Sequence[bool]) -> int:
 def relative_volume(
     calendar: SessionCalendar, intraday: Sequence[Bar], now: datetime, lookback: int
 ) -> float | None:
-    """Volume so far this session / mean volume over the same elapsed time previously."""
+    """Volume so far this session / mean volume over the same elapsed time previously.
+
+    ``intraday`` must be in time order (as built by the pipeline).
+    """
     current: Session = calendar.session_for(now)
     elapsed = now - current.start
     sessions = calendar.lookback(now, lookback, include_current=False)
-    by_session: dict[date, Decimal] = {s.session_date: ZERO for s in sessions}
-    now_volume = ZERO
-    for bar in intraday:
-        if current.start <= bar.start < now:
-            now_volume += bar.volume
-            continue
-        d = calendar.session_date(bar.start)
-        if d in by_session and bar.start < calendar.session(d).start + elapsed:
-            by_session[d] += bar.volume
+
+    # Bars are in time order: each session's window is found by binary search.
+    def volume(start: datetime, end: datetime) -> Decimal:
+        lo = bisect_left(intraday, start, key=lambda b: b.start)
+        hi = bisect_left(intraday, end, key=lambda b: b.start)
+        return sum((b.volume for b in intraday[lo:hi]), ZERO)
+
+    now_volume = volume(current.start, now)
+    by_session = {s.session_date: volume(s.start, s.start + elapsed) for s in sessions}
     history = [v for v in by_session.values() if v > ZERO]
     if not history:
         return None
     mean = sum(history, ZERO) / len(history)
     return float(now_volume / mean) if mean > ZERO else None
+
+
+def _since(bars: Sequence[Bar], t: datetime) -> Sequence[Bar]:
+    """Bars starting at or after ``t`` (``bars`` sorted by start)."""
+    return bars[bisect_left(bars, t, key=lambda b: b.start) :]
 
 
 def _window(
@@ -145,7 +154,7 @@ def _window(
         at_low = abs(distance) <= inst.tick_size * cfg.at_low_ticks
     session_low = h.current_session.low if h.current_session else h.last_price
     swept = session_low < ref
-    today = [b for b in h.intraday if b.start >= current_start]
+    today = _since(h.intraday, current_start)
     closes_below = _max_consecutive([b.close < ref for b in today])
     extension = max(ref - session_low, ZERO)
     if not swept:

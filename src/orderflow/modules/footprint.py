@@ -282,7 +282,25 @@ def _runs(rows: Sequence[int], min_len: int) -> list[tuple[int, int]]:
     return out
 
 
+# Closed bars are re-analysed on every scan; results are reused. The entry keeps a reference
+# to the bar (so its id cannot be recycled) and the trade count guards against a bar that is
+# still forming.
+_STATS_CACHE: dict[int, tuple[FootprintBar, FootprintSettings, int, FootprintStats]] = {}
+_STATS_CACHE_MAX = 20_000
+
+
 def analyze_bar(bar: FootprintBar, cfg: FootprintSettings) -> FootprintStats:
+    hit = _STATS_CACHE.get(id(bar))
+    if hit is not None and hit[0] is bar and hit[1] is cfg and hit[2] == bar.trade_count:
+        return hit[3]
+    stats = _analyze_bar(bar, cfg)
+    if len(_STATS_CACHE) >= _STATS_CACHE_MAX:
+        _STATS_CACHE.clear()
+    _STATS_CACHE[id(bar)] = (bar, cfg, bar.trade_count, stats)
+    return stats
+
+
+def _analyze_bar(bar: FootprintBar, cfg: FootprintSettings) -> FootprintStats:
     rows = sorted(set(bar.bid) | set(bar.ask))
     vol = bar.volume
     level_totals = {r: bar.bid.get(r, ZERO) + bar.ask.get(r, ZERO) for r in rows}
