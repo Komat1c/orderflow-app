@@ -1,0 +1,8 @@
+# Fast test: loose gates for verifying fills, history, and UI on Demo/Paper.
+scoring:
+  require_deep_sweep: false
+  min_score: 0.35
+  min_rr: 1.2
+backtest:
+  grid_min_score: [0.35]
+  grid_min_rr: [1.2]

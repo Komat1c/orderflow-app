@@ -1,0 +1,8 @@
+# Active reversal: relaxed score and R:R for more frequent setups.
+scoring:
+  require_deep_sweep: false
+  min_score: 0.50
+  min_rr: 1.5
+backtest:
+  grid_min_score: [0.50]
+  grid_min_rr: [1.5]

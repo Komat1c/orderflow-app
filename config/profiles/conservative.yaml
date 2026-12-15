@@ -1,0 +1,8 @@
+# Conservative: higher score and R:R gates for stricter live trading.
+scoring:
+  require_deep_sweep: false
+  min_score: 0.68
+  min_rr: 2.5
+backtest:
+  grid_min_score: [0.68]
+  grid_min_rr: [2.5]
