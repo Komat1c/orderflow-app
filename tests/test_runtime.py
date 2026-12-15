@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -242,3 +242,26 @@ async def test_api_auth_routes_and_static(tmp_path: Path) -> None:
         assert (await c.get("/%2e%2e/%2e%2e/pyproject.toml")).status_code == 404
         events = (await c.get("/api/events", headers=auth)).json()
         assert {"kill_switch", "runtime_started"} <= {e["kind"] for e in events}
+
+
+def test_is_bot_close_falls_back_to_bot_trade_times() -> None:
+    from decimal import Decimal as D
+
+    from orderflow.execution.models import ClosedPosition
+    from orderflow.runtime.service import is_bot_close
+
+    t = datetime(2026, 12, 1, 10, tzinfo=UTC)
+
+    def rec(ours: bool | None, sym: str = "BTCUSDT", dt: int = 0) -> ClosedPosition:
+        return ClosedPosition(sym, "long", D(1), D(1), D(1), D(0), t + timedelta(seconds=dt), ours)
+
+    class T:  # the two fields the matcher reads
+        def __init__(self, symbol: str, closed_ts: datetime | None) -> None:
+            self.symbol, self.closed_ts = symbol, closed_ts
+
+    bot = [T("BTCUSDT", t), T("ETHUSDT", None)]
+    w = timedelta(seconds=120)
+    assert is_bot_close(rec(True), [], w) and not is_bot_close(rec(False), bot, w)  # exchange says
+    assert is_bot_close(rec(None, dt=60), bot, w)  # unknown: a bot close 60 s apart
+    assert not is_bot_close(rec(None, dt=600), bot, w)
+    assert not is_bot_close(rec(None, "ETHUSDT"), bot, w)  # that bot trade never closed

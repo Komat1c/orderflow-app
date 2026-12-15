@@ -586,3 +586,50 @@ async def test_runtime_promotes_and_retires_symbols(tmp_path: Path) -> None:
         []
     )  # nothing shortlisted: drop SOL, keep pinned BTC and ETH (open trade)
     assert feed.removed == ["SOLUSDT"] and set(rt.builders) == {"BTCUSDT", "ETHUSDT"}
+
+
+# --------------------------------------------------------------- outside-the-bot history
+
+
+async def test_closed_positions_attributed_by_order_link_id(live: Any) -> None:
+    broker, fake, _ = live
+    t0 = datetime(2026, 12, 1, tzinfo=UTC)
+
+    def closed(call: dict[str, Any]) -> dict[str, Any]:
+        start = int(call["params"]["startTime"])
+        assert int(call["params"]["endTime"]) - start <= 7 * 86_400_000  # Bybit's window limit
+        if start != int(t0.timestamp() * 1000):
+            return ok({"list": [], "nextPageCursor": ""})
+        rows = [
+            {"symbol": "BTCUSDT", "orderId": "x1", "side": "Sell", "closedSize": "0.01",
+             "avgEntryPrice": "90000", "avgExitPrice": "91000", "closedPnl": "9.5",
+             "updatedTime": str(int((t0 + timedelta(hours=1)).timestamp() * 1000))},
+            {"symbol": "ETHUSDT", "orderId": "x2", "side": "Buy", "closedSize": "1",
+             "avgEntryPrice": "3000", "avgExitPrice": "3100", "closedPnl": "-101",
+             "updatedTime": str(int((t0 + timedelta(hours=2)).timestamp() * 1000))},
+            {"symbol": "SOLUSDT", "orderId": "x3", "side": "Sell", "closedSize": "5",
+             "avgEntryPrice": "150", "avgExitPrice": "149", "closedPnl": "-5.2",
+             "updatedTime": str(int((t0 + timedelta(hours=3)).timestamp() * 1000))},
+        ]  # fmt: skip
+        return ok({"list": rows, "nextPageCursor": ""})
+
+    links = {"x1": "of-abc-s1", "x2": "manual-123"}  # x3: no longer retrievable (demo: 7 days)
+
+    def execs(call: dict[str, Any]) -> dict[str, Any]:
+        oid = call["params"]["orderId"]
+        return ok({"list": [{"orderLinkId": links[oid]}] if oid in links else []})
+
+    fake.results[("GET", "/v5/position/closed-pnl")] = closed
+    fake.results[("GET", "/v5/execution/list")] = execs
+    recs = await broker.closed_positions(t0, t0 + timedelta(days=10), "of")
+    assert recs is not None
+    by = {r.symbol: r for r in recs}
+    assert by["BTCUSDT"].ours is True and by["BTCUSDT"].side == "long"
+    assert by["ETHUSDT"].ours is False and by["ETHUSDT"].side == "short"
+    assert by["ETHUSDT"].pnl == D("-101")
+    assert by["SOLUSDT"].ours is None
+    assert [r.symbol for r in recs] == ["SOLUSDT", "ETHUSDT", "BTCUSDT"]  # newest first
+    # two 7-day windows; order owners are looked up once and cached
+    n_exec = sum(c["path"] == "/v5/execution/list" for c in fake.calls)
+    await broker.closed_positions(t0, t0 + timedelta(days=10), "of")
+    assert sum(c["path"] == "/v5/execution/list" for c in fake.calls) == n_exec == 3

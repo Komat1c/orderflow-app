@@ -241,7 +241,11 @@ class BinanceFuturesBroker(Broker):
     async def positions(self) -> dict[str, BrokerPosition]:
         rows = await self._request("GET", "/fapi/v2/positionRisk")
         return {
-            r["symbol"]: BrokerPosition(r["symbol"], Decimal(r["positionAmt"]), Decimal(r["entryPrice"]))
+            r["symbol"]: BrokerPosition(
+                r["symbol"], Decimal(r["positionAmt"]), Decimal(r["entryPrice"]),
+                Decimal(r["markPrice"]) if r.get("markPrice") else None,
+                Decimal(r["unRealizedProfit"]) if r.get("unRealizedProfit") else None,
+            )
             for r in rows if Decimal(r["positionAmt"]) != ZERO
         }  # fmt: skip
 

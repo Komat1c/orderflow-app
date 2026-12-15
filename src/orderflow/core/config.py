@@ -644,6 +644,9 @@ class RuntimeSettings(_Strict):
     synthetic_history_days: Annotated[int, Field(ge=2, le=60)]
     events_kept: PositiveInt
     strategy: str = STANDARD_STRATEGY  # or the name of a file in config/profiles
+    account_history_days: Annotated[int, Field(ge=1, le=365)] = 30
+    account_history_refresh_s: Positive = 120.0
+    account_match_window_s: Positive = 120.0
 
 
 class AlertSettings(_Strict):

@@ -30,6 +30,7 @@ import logging
 import os
 import time
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from urllib.parse import urlencode
@@ -44,6 +45,7 @@ from orderflow.execution.broker import Broker
 from orderflow.execution.models import (
     BrokerOrder,
     BrokerPosition,
+    ClosedPosition,
     OrderKind,
     OrderRequest,
     OrderStatus,
@@ -51,6 +53,13 @@ from orderflow.execution.models import (
 )
 
 log = logging.getLogger(__name__)
+
+CLOSED_PNL_WINDOW = timedelta(days=7)  # Bybit's maximum startTime..endTime span
+PAGE_LIMIT = 100  # Bybit's maximum page size
+
+
+def _ms(t: datetime) -> int:
+    return int(t.timestamp() * 1000)
 
 _STATUS = {
     "New": OrderStatus.NEW,
@@ -142,6 +151,8 @@ class BybitBroker(Broker):
         bybit_syms = settings.symbols_for(Venue.BYBIT_LINEAR)
         self._probe_symbol = bybit_syms[0] if bybit_syms else f"BTC{self._settle}"
         self._http = client or httpx.AsyncClient(base_url=self.rest, timeout=10.0)
+        # exchange orderId -> its orderLinkId ('' = none; None = order no longer retrievable)
+        self._link_ids: dict[str, str | None] = {}
         env_label = "DEMO TRADING" if self._cfg.use_demo_trading else ("TESTNET" if self._cfg.use_testnet else "PRODUCTION")
         log.warning("LIVE Bybit broker on %s", env_label)
 
@@ -280,9 +291,67 @@ class BybitBroker(Broker):
                 continue
             signed = size if p.get("side") == "Buy" else -size
             out[p["symbol"]] = BrokerPosition(
-                p["symbol"], signed, Decimal(str(p.get("avgPrice") or "0"))
+                p["symbol"],
+                signed,
+                Decimal(str(p.get("avgPrice") or "0")),
+                _dec_or_none(p.get("markPrice")),
+                _dec_or_none(p.get("unrealisedPnl")),
             )
         return out
+
+    async def closed_positions(
+        self, since: datetime, until: datetime, our_prefix: str
+    ) -> list[ClosedPosition] | None:
+        """Closed-P&L records (7-day windows, paged), each attributed via its closing order's
+        ``orderLinkId`` (looked up once per order and cached: orders never change owner)."""
+        out: list[ClosedPosition] = []
+        start = since
+        while start < until:
+            end = min(start + CLOSED_PNL_WINDOW, until)
+            cursor = ""
+            while True:
+                params: dict[str, Any] = {
+                    "category": "linear", "startTime": _ms(start), "endTime": _ms(end),
+                    "limit": PAGE_LIMIT,
+                }  # fmt: skip
+                if cursor:
+                    params["cursor"] = cursor
+                res = await self._request("GET", "/v5/position/closed-pnl", params)
+                for r in res.get("list", []):
+                    rec = await self._closed_record(r, our_prefix)
+                    if rec is not None:
+                        out.append(rec)
+                cursor = res.get("nextPageCursor") or ""
+                if not cursor or not res.get("list"):
+                    break
+            start = end
+        return sorted(out, key=lambda c: c.closed_ts, reverse=True)
+
+    async def _closed_record(self, r: dict[str, Any], our_prefix: str) -> ClosedPosition | None:
+        try:
+            oid = str(r.get("orderId") or "")
+            if oid not in self._link_ids:
+                ex = await self._request(
+                    "GET", "/v5/execution/list", {"category": "linear", "orderId": oid, "limit": 1}
+                )
+                rows = ex.get("list", [])
+                # Demo accounts keep orders for 7 days: an old order may be gone (None).
+                self._link_ids[oid] = str(rows[0].get("orderLinkId") or "") if rows else None
+            link = self._link_ids[oid]
+            closing = r.get("side")  # side of the closing order: Sell closes a long
+            return ClosedPosition(
+                symbol=str(r["symbol"]),
+                side="long" if closing == "Sell" else "short",
+                qty=Decimal(str(r.get("closedSize") or r.get("qty") or "0")),
+                entry_price=Decimal(str(r.get("avgEntryPrice") or "0")),
+                exit_price=Decimal(str(r.get("avgExitPrice") or "0")),
+                pnl=Decimal(str(r.get("closedPnl") or "0")),
+                closed_ts=ms_to_utc(int(r.get("updatedTime") or r.get("createdTime") or 0)),
+                ours=None if link is None else link.startswith(f"{our_prefix}-"),
+            )
+        except (KeyError, ValueError, ArithmeticError) as exc:
+            log.warning("skipping malformed closed-pnl record %s: %s", r, exc)
+            return None
 
     async def equity(self) -> Decimal:
         res = await self._request("GET", "/v5/account/wallet-balance", {"accountType": "UNIFIED"})
@@ -338,3 +407,11 @@ class BybitBroker(Broker):
             for o in msg.get("data", []):
                 if (u := parse_order_message(o)) is not None:
                     await self._emit(u)
+
+
+def _dec_or_none(v: object) -> Decimal | None:
+    """Optional numeric field from the exchange (empty string or missing = None)."""
+    try:
+        return Decimal(str(v)) if v not in (None, "") else None
+    except ArithmeticError:
+        return None

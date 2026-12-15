@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 
 from orderflow.core.config import PaperSettings
@@ -26,6 +27,7 @@ from orderflow.execution.broker import Broker
 from orderflow.execution.models import (
     BrokerOrder,
     BrokerPosition,
+    ClosedPosition,
     OrderKind,
     OrderRequest,
     OrderStatus,
@@ -104,7 +106,18 @@ class PaperBroker(Broker):
         ]
 
     async def positions(self) -> dict[str, BrokerPosition]:
-        return {s: BrokerPosition(s, p.qty, p.entry) for s, p in self._pos.items() if p.qty}
+        out = {}
+        for s, p in self._pos.items():
+            if p.qty:
+                mark = self._last.get(s)
+                upnl = p.qty * (mark - p.entry) if mark is not None else None
+                out[s] = BrokerPosition(s, p.qty, p.entry, mark, upnl)
+        return out
+
+    async def closed_positions(
+        self, since: datetime, until: datetime, our_prefix: str
+    ) -> list[ClosedPosition] | None:
+        return []  # a paper account only ever holds the bot's own simulated trades
 
     async def equity(self) -> Decimal:
         unreal = sum(

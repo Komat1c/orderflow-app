@@ -108,6 +108,22 @@ class BrokerPosition:
     symbol: str
     qty: Decimal  # signed: + long, - short
     entry_price: Decimal
+    mark_price: Decimal | None = None  # display only (as reported by the exchange)
+    unrealized_pnl: Decimal | None = None
+
+
+@dataclass(frozen=True)
+class ClosedPosition:
+    """A position closed on the exchange (one record per closing order), for display."""
+
+    symbol: str
+    side: str  # side of the closed position: "long" | "short"
+    qty: Decimal
+    entry_price: Decimal
+    exit_price: Decimal
+    pnl: Decimal  # as reported by the exchange, after fees
+    closed_ts: datetime
+    ours: bool | None  # closed by one of the bot's orders; None = the exchange can't say
 
 
 class TradeState(str, Enum):

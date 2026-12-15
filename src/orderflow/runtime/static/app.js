@@ -56,7 +56,7 @@ function renderStatus(s) {
   // Today = equity now vs equity at the start of the Cairo session (includes open P&L).
   $("today").innerHTML = hasEq && day.start_equity !== undefined && day.start_equity !== null ? signed(Number(s.equity) - Number(day.start_equity)) : "–";
   $("count").textContent = day.trades_opened ?? "–";
-  $("open").textContent = (e.open_trades || []).length;
+
   $("ksflat").textContent = "";
   $("settingsinfo").innerHTML = `Mode <b>${esc(mode)}</b> · strategy <b>${esc(strat)}</b> · approvals ${s.require_approval ? "required" : "off"} · Telegram ${s.telegram ? "on" : "off"}`;
   const blocked = e.blocked_symbols || [];
@@ -68,17 +68,29 @@ function renderStatus(s) {
     <div class="card"><p><b>${esc(a.symbol)} long</b> needs approval: score ${num(a.score)}, R:R ${num(a.rr)}<br>
     <span class="small muted">entry ~${esc(a.entry)} · stop ${esc(a.stop)} · targets ${a.targets.map(esc).join(", ")} · expires ${time(a.expires)}</span></p>
     <div class="row gap"><button class="primary" data-approve="${esc(a.id)}">Approve</button><button data-reject="${esc(a.id)}">Reject</button></div></div>`).join("");
-  renderPositions(e.open_trades || []);
+  $("open").textContent = renderPositions(e.open_trades || [], s.positions || []);
 }
 
-function renderPositions(rows) {
-  $("positions").innerHTML = rows.length ? rows.map((t) => `
+// The bot's trades (with stop and targets) and any other position on the account (opened by
+// hand or another app) are listed separately. The bot never closes the other ones; it blocks
+// their symbol (Control tab -> Unblock) so it never trades on top of them.
+function renderPositions(trades, positions) {
+  const bySym = Object.fromEntries((positions || []).map((p) => [p.symbol, p]));
+  const upnl = (p) => (p && p.upnl !== null && p.upnl !== undefined ? ` · unrealised ${signed(p.upnl)}` : "");
+  $("positions").innerHTML = trades.length ? trades.map((t) => `
     <div class="item"><div class="top"><span class="sym">${esc(t.symbol)}</span><span class="tag">${esc(t.state)}</span></div>
     <div class="sub num">qty ${esc(t.qty)} @ ${px(t.avg_entry)} · stop ${px(t.stop)}</div>
     <div class="sub">targets ${t.targets.map((x) => `${px(x.price)}${x.filled ? " ✓" : ""}`).join(", ")}</div>
-    <div class="sub">realised ${signed(t.realized_pnl)} · fees ${num(t.fees)}</div>
+    <div class="sub">realised ${signed(t.realized_pnl)} · fees ${num(t.fees)}${upnl(bySym[t.symbol])}</div>
     <div class="row gap" style="margin-top:8px"><button data-flatten="${esc(t.trade_id)}">Close at market</button></div></div>`).join("")
-    : `<p class="muted">No open positions.</p>`;
+    : `<p class="muted">The bot has no open positions.</p>`;
+  const other = (positions || []).filter((p) => !p.managed);
+  $("otherpositions").innerHTML = other.length ? other.map((p) => `
+    <div class="item"><div class="top"><span class="sym">${esc(p.symbol)}</span><span class="tag">${esc(p.side)}</span></div>
+    <div class="sub num">qty ${esc(p.qty)} @ ${px(p.entry)}${p.mark ? ` · mark ${px(p.mark)}` : ""}${upnl(p)}</div>
+    <div class="sub muted">Not managed by the bot. Its symbol is blocked for the bot until you unblock it.</div></div>`).join("")
+    : `<p class="muted">None.</p>`;
+  return trades.length + other.length;
 }
 
 // ---------------------------------------------------------------- scanner
@@ -132,7 +144,26 @@ function renderHistory(rows) {
     const how = t.state === "closed" ? esc(t.exit_reason) : t.state === "open" ? `stop ${px(t.stop)}` : esc(t.exit_reason || "");
     return `<div class="item"><div class="top"><span class="sym">${esc(t.symbol)}</span>${right}</div>
     <div class="sub num">${time(t.created)} · qty ${esc(t.qty)} @ ${px(t.entry)}${how ? " · " + how : ""}</div></div>`;
-  }).join("") : `<p class="muted">No trades in the last 7 days.</p>`;
+  }).join("") : `<p class="muted">The bot made no trades in the last 7 days.</p>`;
+}
+
+// Positions closed outside the bot, from the exchange's own records.
+function renderOtherHistory(d) {
+  if (!d.supported) { $("otherhistory").innerHTML = `<p class="muted">Not available on this exchange (Bybit only).</p>`; return; }
+  $("otherhistory").innerHTML = d.rows.length ? d.rows.map((r) => `
+    <div class="item"><div class="top"><span class="sym">${esc(r.symbol)}</span>${signed(r.pnl)}</div>
+    <div class="sub num">${time(r.closed)} · ${esc(r.side)} ${esc(r.qty)} · ${px(r.entry)} → ${px(r.exit)}</div></div>`).join("")
+    : `<p class="muted">None in the last 7 days.</p>`;
+}
+
+function renderOtherPnl(d) {
+  if (!d.supported) { $("otherpnl").innerHTML = ""; $("othernote").textContent = "Not available on this exchange (Bybit only)."; return; }
+  const pnl = d.rows.map((r) => Number(r.pnl));
+  const total = pnl.reduce((a, b) => a + b, 0), wins = pnl.filter((x) => x > 0).length;
+  $("otherpnl").innerHTML = `<div><small>Net</small><b>${signed(total)}</b></div><div><small>Trades</small><b>${pnl.length}</b></div>
+    <div><small>Win rate</small><b>${pnl.length ? num((100 * wins) / pnl.length, 0) + "%" : "–"}</b></div>`;
+  $("othernote").textContent = "Positions you (or another app) closed on this account, after fees, as reported by the exchange. Not included in the bot's performance above."
+    + (d.as_of ? ` Updated ${time(d.as_of)}.` : "");
 }
 
 function renderPnl(rows) {
@@ -228,6 +259,8 @@ async function refreshSlow() {
     ["trades?days=30", renderPnl, "pnlstats"],
     ["events", renderEvents, "events"],
     ["universe", renderUniverse, "universe"],
+    ["external?days=7", renderOtherHistory, "otherhistory"],
+    ["external?days=30", renderOtherPnl, "othernote"],
   ];
   await Promise.all(jobs.map(async ([path, render, box]) => {
     try { render(await api(path)); }

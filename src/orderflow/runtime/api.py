@@ -13,6 +13,7 @@ Endpoints
   GET  /api/scanner           one row per symbol: price, low type, decision, score, R:R
   GET  /api/symbol/<SYM>      full latest analysis and decision for one symbol
   GET  /api/trades?days=7     trade history from the state store
+  GET  /api/external?days=7   positions closed outside the bot (exchange records)
   GET  /api/events            recent events
   GET  /api/universe          whole-market screen (Bybit): nearest to a low, deep set
   POST /api/kill              engage kill switch   (JSON body {"reason": "..."} optional)
@@ -84,11 +85,37 @@ def status_view(rt: Runtime) -> dict[str, Any]:
         "telegram": rt.notifier.enabled,
         "equity": rt.equity,
         "engine": eng.status() if eng else None,
+        "positions": positions_view(rt),
         "approvals": [{
             "id": a.approval_id, "symbol": a.symbol, "score": round(a.signal.score, 2),
             "rr": round(a.signal.rr or 0, 2), "entry": a.signal.entry, "stop": a.signal.stop,
             "targets": [t.price for t in a.signal.targets], "expires": a.expires,
         } for a in rt.approvals.values()],
+    }  # fmt: skip
+
+
+def positions_view(rt: Runtime) -> list[dict[str, Any]]:
+    """Every open position on the account; ``managed`` marks the ones the bot opened."""
+    managed = {t.symbol for t in rt.engine.trades.values()} if rt.engine else set()
+    return [{
+        "symbol": p.symbol, "side": "long" if p.qty > 0 else "short", "qty": abs(p.qty),
+        "entry": p.entry_price, "mark": p.mark_price, "upnl": p.unrealized_pnl,
+        "managed": p.symbol in managed, "as_of": rt.positions_ts,
+    } for p in sorted(rt.positions.values(), key=lambda p: p.symbol)]  # fmt: skip
+
+
+def external_view(rt: Runtime, days: int) -> dict[str, Any]:
+    """Positions closed on the account outside the bot (from the exchange's records)."""
+    rows = rt.external_closed
+    if rows is None:
+        return {"supported": False, "as_of": rt.external_closed_ts, "rows": []}
+    since = rt.now() - timedelta(days=days)
+    return {
+        "supported": True, "as_of": rt.external_closed_ts,
+        "rows": [{
+            "symbol": r.symbol, "side": r.side, "qty": r.qty, "entry": r.entry_price,
+            "exit": r.exit_price, "pnl": r.pnl, "closed": r.closed_ts,
+        } for r in rows if r.closed_ts >= since],
     }  # fmt: skip
 
 
@@ -288,6 +315,12 @@ class Api:
             if len(parts) == 2 and parts[0] == "symbol":
                 view = symbol_view(rt, parts[1].upper())
                 return ok(view) if view else bad("unknown symbol", 404)
+            if parts == ["external"]:
+                try:
+                    days = int(query.get("days", ["7"])[0])
+                except ValueError:
+                    return bad("days must be an integer")
+                return ok(external_view(rt, max(1, min(days, 365))))
             if parts == ["trades"]:
                 try:
                     days = int(query.get("days", ["7"])[0])

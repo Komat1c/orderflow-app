@@ -19,6 +19,7 @@ import asyncio
 import logging
 import uuid
 from collections import deque
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -33,6 +34,7 @@ from orderflow.execution.binance_broker import BinanceFuturesBroker
 from orderflow.execution.broker import Broker
 from orderflow.execution.bybit_broker import BybitBroker
 from orderflow.execution.engine import ExecutionEngine
+from orderflow.execution.models import BrokerPosition, ClosedPosition, ManagedTrade
 from orderflow.execution.paper import PaperBroker
 from orderflow.execution.risk import load_news_calendar
 from orderflow.execution.store import StateStore
@@ -71,6 +73,18 @@ class SymbolView:
     note: str = "warming up"
     last_refusal: tuple[tuple[str, ...], datetime] | None = None
     next_scan: datetime | None = None
+
+
+def is_bot_close(rec: ClosedPosition, bot: Sequence[ManagedTrade], window: timedelta) -> bool:
+    """The exchange's own attribution when it has one; otherwise (order no longer
+    retrievable) a bot trade on the same symbol that closed within ``window``."""
+    if rec.ours is not None:
+        return rec.ours
+    return any(
+        t.symbol == rec.symbol and t.closed_ts is not None
+        and abs(t.closed_ts - rec.closed_ts) <= window
+        for t in bot
+    )  # fmt: skip
 
 
 @dataclass
@@ -113,6 +127,12 @@ class Runtime:
         self.started: datetime | None = None
         self.phase = "starting"
         self.equity: Decimal | None = None  # refreshed by the tick loop
+        # every position on the account (the bot's and any others), refreshed with equity
+        self.positions: dict[str, BrokerPosition] = {}
+        self.positions_ts: datetime | None = None
+        # positions closed outside the bot (None = this exchange can't report them)
+        self.external_closed: list[ClosedPosition] | None = []
+        self.external_closed_ts: datetime | None = None
         self._step = parse_interval(settings.footprint.interval)
         self._warmup_sessions = max(
             settings.scanner.atr_period_sessions, max(settings.scanner.lookback_sessions) + 1
@@ -328,8 +348,10 @@ class Runtime:
             return False, "approval expired"
         view = self.views[a.symbol]
         price = view.last_price
-        atr = a.atr if a.atr is not None else (
-            view.result.candidate.atr if view.result is not None else None
+        atr = (
+            a.atr
+            if a.atr is not None
+            else (view.result.candidate.atr if view.result is not None else None)
         )
         if price is not None and atr is not None:
             drift = abs(price - a.signal.entry)
@@ -357,8 +379,8 @@ class Runtime:
 
     async def _tick_loop(self) -> None:
         assert self.engine is not None
-        equity_interval = 0.0 if self.paper is not None else min(
-            self.s.execution.reconcile_interval_s, 15.0
+        equity_interval = (
+            0.0 if self.paper is not None else min(self.s.execution.reconcile_interval_s, 15.0)
         )
         last_equity: datetime | None = None
         while True:
@@ -379,6 +401,11 @@ class Runtime:
                     last_equity = now
                 except Exception as exc:  # noqa: BLE001 - display only
                     log.debug("equity refresh failed: %s", exc)
+                try:
+                    self.positions = await self.engine.broker.positions()
+                    self.positions_ts = now
+                except Exception as exc:  # noqa: BLE001 - display only
+                    log.debug("positions refresh failed: %s", exc)
             self._expire_approvals()
 
     async def _reconcile_loop(self) -> None:
@@ -389,6 +416,30 @@ class Runtime:
                 await self.engine.reconcile()
             except Exception as exc:  # noqa: BLE001 - keep running; next pass retries
                 log.warning("reconcile failed: %s", exc)
+
+    async def _account_history_loop(self) -> None:
+        """Positions closed on the account by anything other than the bot."""
+        assert self.engine is not None
+        rt = self.s.runtime
+        while True:
+            now = self.now()
+            try:
+                recs = await self.engine.broker.closed_positions(
+                    now - timedelta(days=rt.account_history_days), now,
+                    self.s.execution.client_id_prefix,
+                )  # fmt: skip
+                if recs is None:
+                    self.external_closed = None
+                else:
+                    bot = self.engine.store.trades_since(
+                        now - timedelta(days=rt.account_history_days)
+                    )
+                    window = timedelta(seconds=rt.account_match_window_s)
+                    self.external_closed = [r for r in recs if not is_bot_close(r, bot, window)]
+                self.external_closed_ts = now
+            except Exception as exc:  # noqa: BLE001 - display only; retried next pass
+                log.warning("account history refresh failed: %s", exc)
+            await asyncio.sleep(rt.account_history_refresh_s)
 
     async def _gex_loop(self) -> None:
         from orderflow.adapters.deribit import DeribitOptionsClient
@@ -495,6 +546,7 @@ class Runtime:
                 tg.create_task(self._feed_loop())
                 tg.create_task(self._tick_loop())
                 tg.create_task(self._reconcile_loop())
+                tg.create_task(self._account_history_loop())
                 tg.create_task(self.notifier.run())
                 if self.s.gex.enabled and isinstance(self.feed, BinanceFeed | BybitFeed):
                     tg.create_task(self._gex_loop())

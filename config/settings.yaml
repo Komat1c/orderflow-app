@@ -310,6 +310,9 @@ runtime:
   synthetic_speed: 600                # synthetic feed: market seconds per real second
   synthetic_history_days: 22
   strategy: standard                  # standard | a profile in config/profiles (e.g. deep_sweep)
+  account_history_days: 30            # closed positions read from the exchange (outside-bot history)
+  account_history_refresh_s: 120
+  account_match_window_s: 120         # a closed record within this of a bot close is the bot's
   events_kept: 200
 
 alerts:

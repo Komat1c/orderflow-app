@@ -5,9 +5,16 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from decimal import Decimal
 
-from orderflow.execution.models import BrokerOrder, BrokerPosition, OrderRequest, OrderUpdate
+from orderflow.execution.models import (
+    BrokerOrder,
+    BrokerPosition,
+    ClosedPosition,
+    OrderRequest,
+    OrderUpdate,
+)
 
 UpdateHandler = Callable[[OrderUpdate], Awaitable[None]]
 
@@ -42,3 +49,10 @@ class Broker(ABC):
     @abstractmethod
     async def equity(self) -> Decimal:
         """Wallet balance plus unrealised P&L, in the quote currency."""
+
+    async def closed_positions(
+        self, since: datetime, until: datetime, our_prefix: str
+    ) -> list[ClosedPosition] | None:
+        """Positions closed on the account in [since, until], each marked as closed by the
+        bot (an order id starting with ``our_prefix``) or not. ``None`` = not supported."""
+        return None
