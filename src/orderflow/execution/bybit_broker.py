@@ -121,16 +121,29 @@ class BybitBroker(Broker):
         self._cfg = settings.execution.bybit
         self._key, self._secret = self._cfg.credentials()
         self.rest = (
-            self._cfg.testnet_rest_base_url if self._cfg.use_testnet else self._cfg.rest_base_url
+            "https://api-demo.bybit.com"
+            if self._cfg.use_demo_trading
+            else (
+                self._cfg.testnet_rest_base_url
+                if self._cfg.use_testnet
+                else self._cfg.rest_base_url
+            )
         )
         self.ws = (
-            self._cfg.testnet_private_ws_url if self._cfg.use_testnet else self._cfg.private_ws_url
+            "wss://stream-demo.bybit.com/v5/private"
+            if self._cfg.use_demo_trading
+            else (
+                self._cfg.testnet_private_ws_url
+                if self._cfg.use_testnet
+                else self._cfg.private_ws_url
+            )
         )
         self._settle = settings.screener.quote_coin
         bybit_syms = settings.symbols_for(Venue.BYBIT_LINEAR)
         self._probe_symbol = bybit_syms[0] if bybit_syms else f"BTC{self._settle}"
         self._http = client or httpx.AsyncClient(base_url=self.rest, timeout=10.0)
-        log.warning("LIVE Bybit broker on %s", "TESTNET" if self._cfg.use_testnet else "PRODUCTION")
+        env_label = "DEMO TRADING" if self._cfg.use_demo_trading else ("TESTNET" if self._cfg.use_testnet else "PRODUCTION")
+        log.warning("LIVE Bybit broker on %s", env_label)
 
     # ---- HTTP -------------------------------------------------------------------------
 

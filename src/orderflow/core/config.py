@@ -564,6 +564,7 @@ class BinanceTradingSettings(_Strict):
 
 class BybitTradingSettings(_Strict):
     use_testnet: bool
+    use_demo_trading: bool = False
     rest_base_url: str
     testnet_rest_base_url: str
     private_ws_url: str

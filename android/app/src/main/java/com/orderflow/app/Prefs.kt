@@ -53,6 +53,7 @@ object Prefs {
 
     fun isLive(ctx: Context) = get(ctx, "mode", "paper") == "live"
     fun isTestnet(ctx: Context) = flag(ctx, "testnet", true)
+    fun isBybitDemo(ctx: Context) = flag(ctx, "bybit_demo", false)
     fun isBybit(ctx: Context) = get(ctx, "venue", "binance_usdm") == "bybit_linear"
 
     fun symbols(ctx: Context): List<String> =
@@ -93,10 +94,11 @@ object Prefs {
         val venue = if (isBybit(ctx)) "bybit_linear" else "binance_usdm"
         val other = if (isBybit(ctx)) "binance_usdm" else "bybit_linear"
         val testnet = isTestnet(ctx)
+        val bybitDemo = isBybitDemo(ctx)
         val yaml = buildString {
             appendLine("# Written by the app's settings screen. Edits here are overwritten.")
             appendLine("app: {mode: ${if (isLive(ctx)) "live" else "paper"}}")
-            appendLine("execution: {binance: {use_testnet: $testnet}, bybit: {use_testnet: $testnet}}")
+            appendLine("execution: {binance: {use_testnet: $testnet}, bybit: {use_testnet: $testnet, use_demo_trading: $bybitDemo}}")
             appendLine("runtime:")
             appendLine("  venue: $venue")
             appendLine("  require_approval: ${flag(ctx, "approval", false)}")

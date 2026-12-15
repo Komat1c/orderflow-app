@@ -32,6 +32,7 @@ class SettingsActivity : Activity() {
     private lateinit var symbols: EditText
     private lateinit var live: Switch
     private lateinit var testnet: Switch
+    private lateinit var bybitDemo: Switch
     private lateinit var approval: Switch
     private lateinit var demo: Switch
     private lateinit var bybit: RadioButton
@@ -75,6 +76,7 @@ class SettingsActivity : Activity() {
         demo = switch("Demo data (offline, synthetic market)", Prefs.flag(this, "demo", false))
         live = switch("LIVE trading (real orders)", Prefs.isLive(this))
         testnet = switch("Use the exchange TESTNET for live orders", Prefs.isTestnet(this))
+        bybitDemo = switch("Bybit Demo Trading (api-demo.bybit.com)", Prefs.isBybitDemo(this))
         approval = switch("Ask me before every trade", Prefs.flag(this, "approval", false))
         label("Paper mode uses live prices and simulated fills. Live mode places real orders " +
               "(on the testnet unless you turn it off).", small = true)
@@ -161,12 +163,17 @@ class SettingsActivity : Activity() {
             return
         }
         val enteringLive = wantsLive && !Prefs.isLive(this)
-        val leavingTestnetForReal = wantsLive && !testnet.isChecked && Prefs.isTestnet(this)
+        val isSimulated = testnet.isChecked || (onBybit && bybitDemo.isChecked)
+        val leavingTestnetForReal = wantsLive && !isSimulated && (Prefs.isTestnet(this) || (onBybit && Prefs.isBybitDemo(this)))
         if (enteringLive || leavingTestnetForReal) {
             val confirm = EditText(this).apply { hint = "Type LIVE" }
             val name = if (onBybit) "Bybit" else "Binance"
-            val where = if (testnet.isChecked) "the $name TESTNET" else "your REAL $name account"
-            val title = if (!testnet.isChecked) "Enable REAL-MONEY live trading?" else "Enable live trading?"
+            val where = when {
+                onBybit && bybitDemo.isChecked -> "Bybit DEMO TRADING (api-demo.bybit.com)"
+                testnet.isChecked -> "the $name TESTNET"
+                else -> "your REAL $name account"
+            }
+            val title = if (!isSimulated) "Enable REAL-MONEY live trading?" else "Enable live trading?"
             AlertDialog.Builder(this)
                 .setTitle(title)
                 .setMessage("The bot will place orders on $where by itself. Type LIVE to confirm.")
@@ -186,6 +193,7 @@ class SettingsActivity : Activity() {
         Prefs.save(this, mapOf(
             "mode" to if (liveMode) "live" else "paper",
             "testnet" to testnet.isChecked,
+            "bybit_demo" to bybitDemo.isChecked,
             "approval" to approval.isChecked,
             "demo" to demo.isChecked,
             "venue" to if (bybit.isChecked) "bybit_linear" else "binance_usdm",

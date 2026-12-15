@@ -276,7 +276,8 @@ execution:
     recv_window_ms: 5000
     listen_key_keepalive_min: 30
   bybit:
-    use_testnet: true                 # live mode talks to the Bybit TESTNET by default
+    use_testnet: true
+    use_demo_trading: false                 # live mode talks to the Bybit TESTNET by default
     rest_base_url: https://api.bybit.com
     testnet_rest_base_url: https://api-testnet.bybit.com
     private_ws_url: wss://stream.bybit.com/v5/private
