@@ -234,3 +234,16 @@ def test_stream_trades_caches_and_skips_missing(tmp_path: Path, btc: Instrument)
         (t.ts, t.price, t.size, t.aggressor) for t in again
     ]
     assert [t.aggressor.value for t in again] == ["buy", "sell"] and again[0].ts == T0
+
+
+def test_fixed_thresholds_make_every_fold_out_of_sample(cal: SessionCalendar) -> None:
+    from .conftest import CONFIG_PATH as cfg_path
+
+    profile = cfg_path.parent / "profiles" / "deep_sweep.yaml"
+    s = load_settings(cfg_path, profile)
+    assert s.scoring.require_deep_sweep and s.backtest.grid_min_score == [0.3]
+    cs = synthetic_candidates(40)
+    wf = walk_forward(cs, s, cal, T0 - timedelta(hours=8), T0 + timedelta(days=40), 10_000)
+    assert len(wf.folds) == s.backtest.folds
+    assert all(f.chosen_from == "fixed in advance" and f.chosen == (0.3, 1.0) for f in wf.folds)
+    assert wf.folds[0].test_start == T0 - timedelta(hours=8)

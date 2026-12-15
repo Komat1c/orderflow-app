@@ -315,6 +315,8 @@ def score_setup(result: ScanResult, settings: Settings) -> TradeSignal:
 
     if w.swept and not w.reclaimed:
         rejections.append(f"price still below the {w.sessions}D low: no reclaim yet")
+    if cfg.require_deep_sweep and not (w.sweep is SweepTag.FOLLOW_THROUGH and w.reclaimed):
+        rejections.append(f"not a deep sweep-and-reclaim of the {w.sessions}D low")
     if cfg.veto_no_follow_through_sweep and w.sweep is SweepTag.NO_FOLLOW_THROUGH:
         rejections.append(f"shallow sweep of the {w.sessions}D low (no follow-through)")
     if cfg.veto_imbalance_down and cw is not None and cw.state is MarketState.IMBALANCE_DOWN:

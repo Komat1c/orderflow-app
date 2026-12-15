@@ -179,6 +179,7 @@ def write_report(
     wf: WalkForward,
     demo: bool,
     per_symbol: dict[str, int],
+    profile: str | None = None,
 ) -> Verdict:
     out_dir.mkdir(parents=True, exist_ok=True)
     bt, sc, p = settings.backtest, settings.scoring, settings.execution.paper
@@ -220,7 +221,7 @@ def write_report(
     } for f in wf.folds]  # fmt: skip
 
     lines = [
-        f"# Backtest: {', '.join(symbols)}",
+        f"# Backtest: {', '.join(symbols)}" + (f" · profile `{profile}`" if profile else ""),
         "",
         f"**Period evaluated:** {first} → {last} (Cairo sessions) · "
         f"**Generated:** {datetime.now(UTC):%Y-%m-%d %H:%M} UTC",

@@ -210,7 +210,18 @@ def main() -> None:
     )
     out = args.out or Path("reports") / f"{datetime.now(UTC):%Y%m%d-%H%M}-{'-'.join(symbols)}"
     v = write_report(
-        out, settings, cal, symbols, first, last, cands, configured, wf, args.demo, per_symbol
+        out,
+        settings,
+        cal,
+        symbols,
+        first,
+        last,
+        cands,
+        configured,
+        wf,
+        args.demo,
+        per_symbol,
+        profile=args.overrides.stem if args.overrides else None,
     )
     print(f"{v.label}: {v.explanation}\nreport: {out / 'README.md'}")
 

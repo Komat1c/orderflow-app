@@ -482,6 +482,7 @@ class ScoringSettings(_Strict):
     trap_credit: Fraction
     veto_no_follow_through_sweep: bool = False
     veto_imbalance_down: bool = False
+    require_deep_sweep: bool = False
     at_low_untested_credit: Annotated[float, Field(ge=0, le=1)]
     absorption_pending_credit: Annotated[float, Field(ge=0, le=1)]
     iceberg_bonus: Annotated[float, Field(ge=0, le=1)]

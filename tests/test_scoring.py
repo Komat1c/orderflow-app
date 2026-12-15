@@ -272,3 +272,15 @@ def test_downtrend_low_is_vetoed_by_default(base: ScanResult) -> None:
     r = replace(base, context=replace(base.context, windows=wins))
     assert any("downtrend" in v for v in score_setup(r, S_DEFAULT).vetoes)
     assert not any("downtrend" in v for v in score_setup(r, S).vetoes)  # switch off: penalty
+
+
+def test_require_deep_sweep(base: ScanResult) -> None:
+    cfg = S.model_copy(
+        update={"scoring": S.scoring.model_copy(update={"require_deep_sweep": True})}
+    )
+    shallow = score_setup(with_evidence(base), cfg)
+    assert any("not a deep sweep" in v for v in shallow.vetoes)
+    w = max(base.candidate.windows, key=lambda x: x.sessions)
+    deep = replace(base.candidate, windows=(replace(w, sweep=SweepTag.FOLLOW_THROUGH),))
+    sig = score_setup(with_evidence(replace(base, candidate=deep)), cfg)
+    assert not any("not a deep sweep" in v for v in sig.vetoes)

@@ -219,6 +219,7 @@ scoring:
   trap_credit: 1.0                    # follow-through below the low, then reclaimed
   veto_no_follow_through_sweep: true  # reject shallow sweeps (dipped below, no follow-through)
   veto_imbalance_down: true           # reject lows hit while value migrates down (else penalty below)
+  require_deep_sweep: false           # only trade follow-through-then-reclaim sweeps (see config/profiles)
   at_low_untested_credit: 0.3         # at the low but not swept yet
   absorption_pending_credit: 0.6
   iceberg_bonus: 0.2

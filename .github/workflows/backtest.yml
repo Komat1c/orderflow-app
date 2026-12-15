@@ -19,6 +19,9 @@ on:
       end:
         description: "Optional last day, YYYY-MM-DD (default: yesterday)"
         default: ""
+      profile:
+        description: "Optional strategy profile from config/profiles (e.g. deep_sweep)"
+        default: ""
 
 permissions:
   contents: write   # commit the report
@@ -56,12 +59,14 @@ jobs:
           DAYS: ${{ inputs.days }}
           START: ${{ inputs.start }}
           END: ${{ inputs.end }}
+          PROFILE: ${{ inputs.profile }}
         run: |
           set -euo pipefail
           args=(--symbols "$SYMBOLS" --days "$DAYS" --download --jobs 4)
           [ -n "$START" ] && args+=(--start "$START")
           [ -n "$END" ] && args+=(--end "$END")
-          out="reports/$(date -u +%Y%m%d-%H%M)-$(echo "$SYMBOLS" | tr ',' '-')"
+          [ -n "$PROFILE" ] && args+=(--overrides "config/profiles/$PROFILE.yaml")
+          out="reports/$(date -u +%Y%m%d-%H%M)-$(echo "$SYMBOLS" | tr ',' '-')${PROFILE:+-$PROFILE}"
           python -m orderflow.backtest "${args[@]}" --out "$out" 2>&1 | tee backtest.log | grep -v " INFO " || true
           test -f "$out/README.md"
           echo "OUT=$out" >> "$GITHUB_ENV"

@@ -1,0 +1,15 @@
+# "Deep sweep only" strategy, fixed in advance on 2026-12-16 before testing on 2025.
+#
+# Hypothesis (from Sep-Dec 2026 and confirmed on Mar-Sep 2026): at a 3-day or 7-day low,
+# a sweep that keeps falling below the low and is then reclaimed (sellers trapped) tends
+# to reverse; other setups do not. The score is not used to choose trades (it did not
+# predict outcomes); hard vetoes, R:R and the risk rules still apply.
+#
+# Nothing here may be changed after looking at the 2025 result.
+scoring:
+  require_deep_sweep: true
+  min_score: 0.3        # the study floor: in practice no score filter
+  min_rr: 1.0
+backtest:
+  grid_min_score: [0.3] # one pair = no tuning; the whole period is out-of-sample
+  grid_min_rr: [1.0]

@@ -104,13 +104,22 @@ def walk_forward(
     default = (settings.scoring.min_score, settings.scoring.min_rr)
     folds = []
     equity = start_equity
-    for i in range(1, k):
-        train_start = edges[0] if bt.walk_forward is WalkForwardMode.ANCHORED else edges[i - 1]
-        train = _train_between(cands, train_start, edges[i])
-        choice, e, n = _best(train, settings, cal, bt.min_trades_per_fold)
-        chosen, origin = (
-            (choice, "grid") if choice else (default, "default (too few training trades)")
+    # A grid of one pair means the thresholds were fixed in advance: nothing is learned, so
+    # every fold (the first one included) is out-of-sample.
+    fixed = len(bt.grid_min_score) * len(bt.grid_min_rr) == 1
+    for i in range(0 if fixed else 1, k):
+        train_start = (
+            edges[0] if bt.walk_forward is WalkForwardMode.ANCHORED else edges[max(i - 1, 0)]
         )
+        if fixed:
+            chosen = (bt.grid_min_score[0], bt.grid_min_rr[0])
+            origin, e, n = "fixed in advance", None, 0
+        else:
+            train = _train_between(cands, train_start, edges[i])
+            choice, e, n = _best(train, settings, cal, bt.min_trades_per_fold)
+            chosen, origin = (
+                (choice, "grid") if choice else (default, "default (too few training trades)")
+            )
         test = simulate_portfolio(
             _between(cands, edges[i], edges[i + 1]), settings, cal, chosen[0], chosen[1], equity
         )
