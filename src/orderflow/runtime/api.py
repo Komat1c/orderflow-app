@@ -204,6 +204,10 @@ def _gex_summary_for(rt: Runtime, sym: str) -> dict[str, Any] | None:
     return summarize_gex(gex_obj, cur, provider=prov)
 
 
+def _trade_status(st: tuple[bool, str, datetime] | None) -> dict[str, Any] | None:
+    return {"traded": st[0], "text": st[1], "at": st[2]} if st else None
+
+
 def scanner_view(rt: Runtime) -> list[dict[str, Any]]:
     rows = []
     for sym, v in sorted(rt.views.items()):
@@ -223,10 +227,7 @@ def scanner_view(rt: Runtime) -> list[dict[str, Any]]:
             "rr": round(sig.rr, 2) if sig and sig.rr is not None else None,
             "rejections": list(sig.rejections) if sig else [],
             "strategy_signals": getattr(v, "strategy_signals", {}),
-            "trade_status": (
-                {"traded": v.trade_status[0], "text": v.trade_status[1], "at": v.trade_status[2]}
-                if v.trade_status else None
-            ),
+            "trade_status": _trade_status(getattr(v, "trade_status", None)),
             "provenance": prov_code,
             "provenance_label": prov_label,
             "gex": _gex_summary_for(rt, sym),
