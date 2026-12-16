@@ -1,50 +1,121 @@
-# Backtest: all strategies · BTCUSDT, ETHUSDT
+# Strategy search · BTCUSDT, ETHUSDT
 
-**Period evaluated:** 2026-10-17 → 2026-12-15 (Cairo sessions) · **Generated:** 2026-12-16 08:57 UTC
+**Data:** 2023-01-18 → 2026-01-01 · **Development:** 2023-01-18 → 2025-06-20 · **Locked holdout vault:** 2025-06-20 → 2026-01-01 · **Generated:** 2026-12-16 11:43 UTC · config `e4a89b4486ce`
 
-16 strategies scored on **the same replay** of every real trade (each also has its own full report: tap its name).
+## Verdict: 1 candidate(s) survived validation but FAILED the locked holdout vault: do not trade them.
 
-## Result: None of the 16 strategies shows an edge after correcting for 16 tests.
+12,000 parameter sets tried across 6 families (5 walk-forward folds, 3-day embargo). 374 went out of sample, 7 reached the robustness stage, 1 survived it, 0 passed the holdout vault.
 
-| # | Strategy | OOS trades | Win rate | Expectancy (R) | 95% range | Range corrected for 16 tests | Edge after correction | Verdict |
+The holdout vault was evaluated once, by this run (logged in the vault audit).
+
+## Survivors
+
+| Strategy | Score | IS exp (R) | OOS trades | OOS exp (R) | OOS PF | OOS max DD % | DSR | Plateau | MC 95% DD % | Holdout trades | Holdout exp (R) | Holdout |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| confirmed_turn-a122da2aa4-f0 | 0.45 | 0.26 | 103 | 0.19 | 1.50 | 3.6 | 0.09 | 0.67 | 5.0 | 46 | -0.18 | FAIL |
+
+
+### confirmed_turn-a122da2aa4-f0
+
+```json
+{
+ "confirm": "30m",
+ "min_score": 0.5126929976395057,
+ "stop_buffer_atr": 0.3811051446654294,
+ "target_r": 1.5275159660924031,
+ "trail_atr": 2.5890607582099054
+}
+```
+
+Regimes (out of sample):
+
+| Regime | trades | net_return_pct | win_rate | max_dd_pct |
+|---|---|---|---|---|
+| trending | 56 | 10.14 | 0.66 | 2.64 |
+| ranging | 47 | -0.14 | 0.43 | 5.95 |
+| high_vol | 95 | 8.60 | 0.56 | 3.61 |
+| low_vol | 8 | 1.41 | 0.50 | 0.73 |
+
+Stress: cost x1.5: 0.17R, cost x2: 0.15R, entry delay 1 bar: 0.19R
+
+## Walk-forward procedure (each fold's best training trial on its next window)
+
+If optimizing on the past and trading the next period worked, these would be positive.
+
+| Family | OOS trades | Expectancy (R) | Win rate | Net % | Max DD % | Profitable folds |
+|---|---|---|---|---|---|---|
+| sweep_reclaim | 44 | -0.02 | 0.41 | -0.6 | 5.9 | 3/5 |
+| confirmed_turn | 163 | -0.07 | 0.45 | -6.1 | 12.2 | 2/5 |
+| absorption | 62 | -0.29 | 0.32 | -8.6 | 11.0 | 1/5 |
+| value_reclaim | 80 | -0.04 | 0.44 | -1.9 | 7.2 | 1/5 |
+| maker_reversal | 91 | -0.38 | 0.32 | -16.0 | 16.1 | 0/5 |
+| trend_aligned | 87 | -0.01 | 0.44 | -0.4 | 6.1 | 3/5 |
+
+
+## Best candidates out of sample (before the robustness stage)
+
+| Candidate | IS trades | IS exp | OOS trades | OOS exp | OOS DD % | DSR | Consistency | Rejected |
 |---|---|---|---|---|---|---|---|---|
-| 1 | [conservative](20261216-0826-BTCUSDT-ETHUSDT-all/conservative/README.md) | 1 | 100% | +4.306 | n/a | n/a | no | NOT ENOUGH EVIDENCE |
-| 2 | [quick_exit](20261216-0826-BTCUSDT-ETHUSDT-all/quick_exit/README.md) | 1 | 100% | +3.873 | n/a | n/a | no | NOT ENOUGH EVIDENCE |
-| 3 | [value_reclaim](20261216-0826-BTCUSDT-ETHUSDT-all/value_reclaim/README.md) | 1 | 100% | +2.634 | n/a | n/a | no | NOT ENOUGH EVIDENCE |
-| 4 | [standard](20261216-0826-BTCUSDT-ETHUSDT-all/standard/README.md) | 2 | 100% | +1.813 | +0.62 to +3.01 | +0.62 to +3.01 | no | NOT ENOUGH EVIDENCE |
-| 5 | [exhaustion](20261216-0826-BTCUSDT-ETHUSDT-all/exhaustion/README.md) | 2 | 50% | +1.653 | -1.00 to +4.31 | -1.00 to +4.31 | no | NOT ENOUGH EVIDENCE |
-| 6 | [mle2_maker](20261216-0826-BTCUSDT-ETHUSDT-all/mle2_maker/README.md) | 5 | 80% | +1.176 | -0.24 to +3.01 | -0.76 to +3.62 | no | NOT ENOUGH EVIDENCE |
-| 7 | [active_reversal](20261216-0826-BTCUSDT-ETHUSDT-all/active_reversal/README.md) | 9 | 67% | +0.943 | -0.27 to +2.52 | -0.66 to +3.43 | no | NOT ENOUGH EVIDENCE |
-| 8 | [seven_day_low](20261216-0826-BTCUSDT-ETHUSDT-all/seven_day_low/README.md) | 4 | 25% | +0.821 | -1.00 to +4.46 | -1.00 to +6.28 | no | NOT ENOUGH EVIDENCE |
-| 9 | [absorption](20261216-0826-BTCUSDT-ETHUSDT-all/absorption/README.md) | 5 | 60% | +0.700 | -0.67 to +2.14 | -1.00 to +3.02 | no | NOT ENOUGH EVIDENCE |
-| 10 | [confluence](20261216-0826-BTCUSDT-ETHUSDT-all/confluence/README.md) | 1 | 100% | +0.617 | n/a | n/a | no | NOT ENOUGH EVIDENCE |
-| 11 | [deep_sweep](20261216-0826-BTCUSDT-ETHUSDT-all/deep_sweep/README.md) | 10 | 60% | +0.449 | -0.35 to +1.31 | -0.70 to +1.69 | no | NOT ENOUGH EVIDENCE |
-| 12 | [fast_test](20261216-0826-BTCUSDT-ETHUSDT-all/fast_test/README.md) | 17 | 41% | +0.151 | -0.54 to +0.92 | -0.80 to +1.36 | no | NOT ENOUGH EVIDENCE |
-| 13 | [buying_tail](20261216-0826-BTCUSDT-ETHUSDT-all/buying_tail/README.md) | 17 | 35% | +0.076 | -0.60 to +0.87 | -0.90 to +1.29 | no | NOT ENOUGH EVIDENCE |
-| 14 | [gamma_support](20261216-0826-BTCUSDT-ETHUSDT-all/gamma_support/README.md) | 0 | n/a | n/a | n/a | n/a | no | NOT ENOUGH EVIDENCE |
-| 15 | [delta_divergence](20261216-0826-BTCUSDT-ETHUSDT-all/delta_divergence/README.md) | 13 | 31% | -0.095 | -0.89 to +1.15 | -1.00 to +2.02 | no | NOT ENOUGH EVIDENCE |
-| 16 | [deep_sweep_absorption](20261216-0826-BTCUSDT-ETHUSDT-all/deep_sweep_absorption/README.md) | 2 | 50% | -0.253 | -1.00 to +0.49 | -1.00 to +0.49 | no | NOT ENOUGH EVIDENCE |
+| trend_aligned-f514fc0c34-f4 | 43 | 0.21 | 9 | 0.93 | 0.5 | 0.92 | 1.00 | fewer than 100 out-of-sample trades |
+| absorption-fdc9d36b27-f4 | 41 | 0.20 | 10 | 1.00 | 0.5 | 0.86 | 1.00 | fewer than 100 out-of-sample trades |
+| absorption-06b60a9faf-f4 | 41 | 0.20 | 11 | 0.82 | 1.1 | 0.70 | 1.00 | fewer than 100 out-of-sample trades |
+| absorption-cf6647e927-f4 | 41 | 0.22 | 11 | 0.80 | 1.1 | 0.70 | 1.00 | fewer than 100 out-of-sample trades |
+| absorption-34d7c90983-f4 | 41 | 0.18 | 11 | 0.82 | 1.1 | 0.70 | 1.00 | fewer than 100 out-of-sample trades |
+| absorption-b3a148bfaf-f4 | 41 | 0.20 | 11 | 0.81 | 1.1 | 0.70 | 1.00 | fewer than 100 out-of-sample trades |
+| absorption-a60d613469-f4 | 41 | 0.18 | 11 | 0.80 | 1.1 | 0.70 | 1.00 | fewer than 100 out-of-sample trades |
+| value_reclaim-f500062a9d-f4 | 41 | 0.14 | 6 | 0.63 | 0.1 | 0.63 | 1.00 | fewer than 100 out-of-sample trades |
+| trend_aligned-2116ed45cd-f4 | 43 | 0.18 | 6 | 0.76 | 0.3 | 0.44 | 1.00 | fewer than 100 out-of-sample trades |
+| trend_aligned-14fef12e9e-f4 | 50 | 0.24 | 7 | 0.59 | 0.5 | 0.41 | 1.00 | fewer than 100 out-of-sample trades |
 
-**Reading this:** with 16 strategies tested at once, one of them looking good by luck is likely. The corrected range widens each interval so that the chance of ANY lucky pass stays near 5%. Only a strategy whose corrected range is entirely above zero, with at least 30 trades, counts as evidence of an edge, and even then it should be confirmed on another period before real money.
 
-## Your account, as the bot would trade it
+## Rejection summary
 
-All 16 strategies on ONE account, routed like the live bot: each strategy's setups that pass its own thresholds; when several fire on the same coin at the same bar, the highest score wins; then the account's limits (3 open, 6 per day, 2.0% daily loss, one trade per coin, cooldown after a stop-out). Sizing: fixed order value 5–10 USD per trade (scaled by setup quality, Bybit lot sizes). Starting equity 91.41.
+| Stage | Reason | Count |
+|---|---|---|
+| 1 (training) | too few training trades | 2976 |
+| 1 (training) | negative expectancy after fees | 1502 |
+| 1 (training) | training drawdown cap | 306 |
+| 2-3 (out of sample) | fewer than 100 out-of-sample trades | 296 |
+| 2-3 (out of sample) | in-sample to out-of-sample decay above 50% | 56 |
+| 2-3 (out of sample) | out-of-sample drawdown above 15% | 15 |
+| 2-3 (out of sample) | clone of confirmed_turn-a122da2aa4-f0 (daily returns correlated > 0.70) | 6 |
 
-![account equity](20261216-0826-BTCUSDT-ETHUSDT-all/account.svg)
 
-| Trades | Win rate | Avg win (R) | Avg loss (R) | Expectancy (R) | Profit factor | Net P&L | Return | Max drawdown | Sharpe | Sortino | Avg hold (h) |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| 0 | 0% | 0.00 | 0.00 | 0.000 | n/a | +0.00 | +0.0% | 0.0% | n/a | n/a | 0.0 |
+## Folds
 
-Skipped: smallest order above the max order value: 687
+| Fold | Train | Out of sample |
+|---|---|---|
+| 0 | 2023-01-18 → 2023-09-12 | 2023-09-15 → 2024-01-21 |
+| 1 | 2023-01-18 → 2024-01-18 | 2024-01-21 → 2024-05-28 |
+| 2 | 2023-01-18 → 2024-05-25 | 2024-05-28 → 2024-10-03 |
+| 3 | 2023-01-18 → 2024-09-30 | 2024-10-03 → 2025-02-08 |
+| 4 | 2023-01-18 → 2025-02-05 | 2025-02-08 → 2025-06-20 |
 
-**Trades by strategy (who won the routing):**
 
-_none_
+## Bar simulator vs tick simulator
 
-## Still different from live
+The same standard-strategy setups simulated on the recorded 15-second bars and tick by tick during the replay:
 
-- The replay uses Binance trades; the bot watches Bybit (prices track closely, the individual trades differ).
-- Order-book icebergs and options gamma are only available from the days the app has recorded them.
-- Not simulated: news pauses, the Asia-session skip and maker (limit) entries of Mle2 Maker, the warm-up after restarts, manual approvals.
+| matched setups | mean R tick | mean R bars | mean abs diff R | correlation | same win/loss |
+|---|---|---|---|---|---|
+| 6854 | -0.236 | -0.234 | 0.029 | 0.999 | 1.000 |
+
+
+## Data integrity
+
+- duplicate bars: 2,454
+- malformed bars: 0
+- zero value bars: 0
+- gaps: 0
+- duplicate setups: 0
+- setups outside bars: 0
+- setups blocked after gap: 0
+
+## Method
+
+- Costs: maker 0.020%, taker 0.055%, half-spread 0.010%, slippage 0.030% x (1 + 0.5 x max(0, ATR / median ATR - 1)), funding 0.010% per 8 h (configured).
+- Risk: 0.5% per trade (fixed_fractional), max 3 open, 2 per correlated cluster, 2% daily loss stop, leverage <= 3x, notional <= 1% of the hour's traded value.
+- Funnel: 2000 trials per family (lhs exploration then tpe), top 5% out of sample, top 25 stress-tested. Hard disqualifiers: OOS drawdown > 15%, < 100 OOS trades, decay > 50%, negative at 1.5x costs, plateau or Monte Carlo failure.
+- Composite: 0.25 x sortino_calmar, 0.25 x dsr, 0.2 x consistency, 0.15 x plateau, 0.15 x expectancy_pf.
+
+Files: [trials.csv](20261216-1140-search-orderflow/trials.csv), [leaderboard.json](20261216-1140-search-orderflow/leaderboard.json).

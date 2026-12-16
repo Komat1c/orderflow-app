@@ -1,0 +1,12 @@
+[
+  {
+    "timestamp": "2026-12-16T11:43:36+00:00",
+    "config_hash": "e4a89b4486ce",
+    "dataset": "setups-v1",
+    "vault": "setups-v1:2025-06-20:2026-01-01",
+    "candidate_ids": [
+      "confirmed_turn-a122da2aa4-f0"
+    ],
+    "run_count": 1
+  }
+]

@@ -1,0 +1,133 @@
+{
+ "schema_version": "1.0",
+ "strategy_id": "confirmed_turn-a122da2aa4-f0",
+ "family": "confirmed_turn",
+ "description": "Wait for a higher-timeframe close above the bar that made the low; trailing exit",
+ "direction": "long",
+ "params": {
+  "confirm": "30m",
+  "min_score": 0.5126929976395057,
+  "stop_buffer_atr": 0.3811051446654294,
+  "target_r": 1.5275159660924031,
+  "trail_atr": 2.5890607582099054
+ },
+ "fixed_params": {
+  "max_hold_h": 72
+ },
+ "entry": {
+  "kind": "market",
+  "limit_offset_atr": 0.0,
+  "expiry_bars": 0,
+  "delay_bars": 0
+ },
+ "exit": {
+  "stop_buffer_atr": 0.3811051446654294,
+  "target_r": 1.5275159660924031,
+  "trail_atr": 2.5890607582099054,
+  "breakeven_r": 0.0,
+  "max_hold_h": 72.0,
+  "recorded": false,
+  "breakeven_after_targets": 0
+ },
+ "risk": {
+  "start_equity": 25000,
+  "risk_pct": 0.5,
+  "sizing": "fixed_fractional",
+  "max_leverage": 3,
+  "max_liquidity_share": 0.01,
+  "max_open": 3,
+  "max_trades_per_day": 6,
+  "daily_loss_pct": 2,
+  "cooldown_minutes": 60,
+  "clusters": {
+   "majors": [
+    "BTCUSDT",
+    "ETHUSDT"
+   ]
+  },
+  "cluster_slots": 2,
+  "cluster_notional_pct": null
+ },
+ "cost_model": {
+  "maker": 0.0002,
+  "taker": 0.00055,
+  "half_spread": 0.0001,
+  "base_slippage": 0.0003,
+  "vol_slope_k": 0.5,
+  "funding_enabled": true,
+  "funding_rate_8h": 0.0001,
+  "mult": 1.0
+ },
+ "fitted_on_development_block": {
+  "from": "2023-01-18",
+  "to": "2025-06-20",
+  "median_atr": {
+   "BTCUSDT": 2216.2227270077988,
+   "ETHUSDT": 112.05468797040533
+  },
+  "trend_range_split_er20": 0.18523624379368814
+ },
+ "symbols": [
+  "BTCUSDT",
+  "ETHUSDT"
+ ],
+ "dataset": "setups-v1",
+ "is_metrics": {
+  "trades": 44,
+  "win_rate": 0.4772727272727273,
+  "expectancy_r": 0.26379890964565106,
+  "profit_factor": 1.7896032429639377,
+  "net_return_pct": 5.896765707915127,
+  "max_dd_pct": 1.828578791529463,
+  "sharpe": 1.9247724172292686,
+  "sortino": 3.606730071962933,
+  "calmar": 5.04481882399482,
+  "sr_daily": 0.10074719287195913,
+  "days": 237,
+  "skew": 1.5545761799114497,
+  "excess_kurtosis": 9.76917700583882,
+  "smoothness": 0.6567092142476934
+ },
+ "oos_metrics": {
+  "trades": 103,
+  "win_rate": 0.5533980582524272,
+  "expectancy_r": 0.1887248398096978,
+  "profit_factor": 1.5023425892241777,
+  "net_return_pct": 10.002028197773036,
+  "max_dd_pct": 3.61738307044248,
+  "sharpe": 1.2178423960220173,
+  "sortino": 1.956433012328036,
+  "calmar": 1.5346910259214064,
+  "sr_daily": 0.06374478440225088,
+  "days": 644,
+  "skew": 0.5907638734582652,
+  "excess_kurtosis": 12.952413611163784,
+  "smoothness": 0.2510430455221302
+ },
+ "oos_dsr": 0.08840616311800642,
+ "plateau_score": 0.6733141168236811,
+ "monte_carlo": {
+  "dd95_pct": 4.978929282301622,
+  "expectancy_drop_top": 0.10793712322976247,
+  "pf_drop_top": 1.2624848285229204,
+  "passed": true
+ },
+ "holdout_metrics": {
+  "trades": 46,
+  "win_rate": 0.391304347826087,
+  "expectancy_r": -0.17816612957152736,
+  "profit_factor": 0.6767364844536531,
+  "net_return_pct": -4.092189709687824,
+  "max_dd_pct": 6.292705161969788,
+  "sharpe": -1.448044016228287,
+  "sortino": -1.8904691285273052,
+  "calmar": -1.19548989621718,
+  "sr_daily": -0.07579408790574971,
+  "days": 195,
+  "skew": -0.49017663399572325,
+  "excess_kurtosis": 8.700571352946552,
+  "smoothness": -0.6068027030661506
+ },
+ "holdout_pass": false,
+ "created": "2026-12-16T11:43:37+00:00"
+}
