@@ -53,6 +53,8 @@ def build_runtime(
     port: int | None = None,
 ) -> Runtime:
     settings: Settings = load_settings(config, overrides)
+    # Same files without the lead strategy's profile: what each strategy is layered on.
+    base: Settings = load_settings(config, overrides, apply_strategy=False)
     updates: dict[str, object] = {}
     if feed:
         updates["feed"] = Feed(feed)
@@ -62,13 +64,14 @@ def build_runtime(
         settings = settings.model_copy(
             update={"runtime": settings.runtime.model_copy(update=updates)}
         )
+        base = base.model_copy(update={"runtime": base.runtime.model_copy(update=updates)})
     configure_logging(settings.app.log_level, settings.app.log_json)
     data_dir.mkdir(parents=True, exist_ok=True)
     project_root = config.resolve().parent.parent
     offline = load_offline_instruments(
         config.resolve().parent / "instruments.yaml", settings.runtime.venue
     )
-    return Runtime(settings, data_dir, project_root, offline)
+    return Runtime(settings, data_dir, project_root, offline, base_settings=base)
 
 
 _android_lock = threading.Lock()

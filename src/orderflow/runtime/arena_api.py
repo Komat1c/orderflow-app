@@ -358,7 +358,7 @@ async def start_backtest_job(
 
             report = await asyncio.to_thread(
                 run_multi_strategy_no_cheat,
-                rt.s,
+                getattr(rt, "base_s", rt.s),  # strategies layer on the clean base
                 rt.config_dir,
                 cache_path,
                 target_syms,
@@ -412,7 +412,7 @@ async def run_backtest_payload(
     cache_path = _resolve_cache_path(rt)
     return await asyncio.to_thread(
         run_multi_strategy_no_cheat,
-        rt.s,
+        getattr(rt, "base_s", rt.s),  # strategies layer on the clean base
         rt.config_dir,
         cache_path,
         [s.strip().upper() for s in syms if s.strip()],

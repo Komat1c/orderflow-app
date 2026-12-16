@@ -830,19 +830,24 @@ def profile_names(config_dir: str | Path) -> list[str]:
     )
 
 
-def load_settings(path: str | Path, overrides: str | Path | None = None) -> Settings:
+def load_settings(
+    path: str | Path, overrides: str | Path | None = None, *, apply_strategy: bool = True
+) -> Settings:
     """Load settings.yaml, optionally overlaid by a second YAML file (the phone app writes
     the user's choices, e.g. mode or symbols, to an overrides file).
 
     Layering: settings.yaml < strategy profile < overrides. The profile is the one named by
     ``runtime.strategy`` (from either file), read from ``config/profiles/<name>.yaml``.
+    ``apply_strategy=False`` skips the profile: the clean base that every strategy in the
+    arena and the multi-strategy backtests is built from (else "standard" would silently
+    inherit the lead strategy's rules).
     """
     path = Path(path)
     raw = _yaml_mapping(path)
     extra = _yaml_mapping(Path(overrides)) if overrides and Path(overrides).exists() else {}
     merged = deep_merge(raw, extra)
     strategy = (merged.get("runtime") or {}).get("strategy", STANDARD_STRATEGY)
-    if strategy != STANDARD_STRATEGY:
+    if apply_strategy and strategy != STANDARD_STRATEGY:
         if not isinstance(strategy, str) or not strategy.replace("_", "").isalnum():
             raise ValueError(f"runtime.strategy: invalid name {strategy!r}")
         profile = path.parent / PROFILES_DIR / f"{strategy}.yaml"

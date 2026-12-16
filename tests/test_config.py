@@ -104,3 +104,23 @@ def test_strategy_profile_rejects_bad_names(tmp_path: Path, name: str) -> None:
     ov.write_text(f"runtime: {{strategy: '{name}'}}\n")
     with pytest.raises(ValueError, match="runtime.strategy"):
         load_settings(CONFIG_PATH, ov)
+
+
+def test_strategies_layer_on_a_clean_base_not_the_lead_profile(tmp_path: Path) -> None:
+    """Regression: with deep_sweep as the lead strategy, the arena's "standard" ran deep
+    sweep rules (identical backtest rows) and other profiles inherited require_deep_sweep."""
+    from orderflow.core.config import load_settings
+    from orderflow.runtime.arena import build_profile_settings
+
+    ov = tmp_path / "ov.yaml"
+    ov.write_text("runtime: {strategy: deep_sweep}\n")
+    lead = load_settings(CONFIG_PATH, ov)
+    base = load_settings(CONFIG_PATH, ov, apply_strategy=False)
+    assert lead.scoring.require_deep_sweep and not base.scoring.require_deep_sweep
+    root = CONFIG_PATH.parents[1]
+    std = build_profile_settings(base, root, "standard")
+    deep = build_profile_settings(base, root, "deep_sweep")
+    absorb = build_profile_settings(base, root, "absorption")
+    assert not std.scoring.require_deep_sweep and std.scoring.min_score == base.scoring.min_score
+    assert deep.scoring.require_deep_sweep
+    assert not absorb.scoring.require_deep_sweep

@@ -108,9 +108,12 @@ class Runtime:
         offline_instruments: dict[str, Instrument],
         feed: Feed | None = None,
         broker: Broker | None = None,
+        base_settings: Settings | None = None,
     ) -> None:
         self.s = settings
         self.data_dir = data_dir
+        # settings without the lead strategy's profile: the base every strategy is built on
+        self.base_s = base_settings or settings
         self.config_dir = config_dir
         self.cal = SessionCalendar.from_settings(settings.session)
         self.venue = settings.runtime.venue
@@ -233,7 +236,7 @@ class Runtime:
         report = await self.engine.start()
         if getattr(self.s.runtime, 'arena_enabled', False):
             self.arena = StrategyArena(
-                self.s, self.data_dir, self.config_dir, self.instruments,
+                self.base_s, self.data_dir, self.config_dir, self.instruments,
                 self.cal, news, clock=self.now,
             )
             await self.arena.start()
