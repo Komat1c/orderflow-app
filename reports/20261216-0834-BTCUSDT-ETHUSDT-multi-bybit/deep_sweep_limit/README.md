@@ -1,5 +1,21 @@
 # Backtest: BTCUSDT, ETHUSDT · profile `deep_sweep_limit`
 
+## In plain words
+
+**Deep sweep, limit entry**: **Lost money.** Tested on BTC, ETH, 2024-01-01 to 2024-12-31 (Bybit trades).
+
+- **Trades:** 76, and 33% of them were winners.
+- **Result:** −$2,775 on a $25,000 test account (−11.1%), about −$37 per trade (−0.31R).
+- **Worst drop along the way:** 13.1%.
+- **Luck?** Not bad luck: even the most hopeful estimate is a loss.
+- **What to do:** Don't trade it with real money.
+
+_R = what one trade risks (the stop-loss distance; 0.5% of the account in these tests). −0.25R means a trade lost a quarter of what it risked, on average._
+
+<!-- details -->
+
+## Details
+
 **Period evaluated:** 2024-01-01 → 2024-12-31 (Cairo sessions) · **Generated:** 2026-12-16 08:34 UTC
 
 ## Verdict: NO EDGE OUT OF SAMPLE

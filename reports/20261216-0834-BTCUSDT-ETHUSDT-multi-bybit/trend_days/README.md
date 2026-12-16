@@ -1,5 +1,20 @@
 # Backtest: BTCUSDT, ETHUSDT · profile `trend_days`
 
+## In plain words
+
+**Trend days only**: **Too few trades to tell whether it works.** Tested on BTC, ETH, 2024-01-01 to 2024-12-31 (Bybit trades).
+
+- **Trades:** 9, and 56% of them were winners.
+- **Result:** +$135 on a $25,000 test account (+0.5%), about +$15 per trade (+0.12R).
+- **Worst drop along the way:** 1.0%.
+- **What to do:** Test a longer period or more coins before drawing any conclusion.
+
+_R = what one trade risks (the stop-loss distance; 0.5% of the account in these tests). −0.25R means a trade lost a quarter of what it risked, on average._
+
+<!-- details -->
+
+## Details
+
 **Period evaluated:** 2024-01-01 → 2024-12-31 (Cairo sessions) · **Generated:** 2026-12-16 08:34 UTC
 
 ## Verdict: NOT ENOUGH EVIDENCE

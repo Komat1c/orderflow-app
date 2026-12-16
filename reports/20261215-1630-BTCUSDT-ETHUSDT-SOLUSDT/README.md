@@ -1,5 +1,21 @@
 # Backtest: BTCUSDT, ETHUSDT, SOLUSDT
 
+## In plain words
+
+**Lost money.** Tested on BTC, ETH, SOL, 2026-03-01 to 2026-09-15.
+
+- **Trades:** 33, and 21% of them were winners.
+- **Result:** −$1,053 on a $25,000 test account (−4.2%), about −$32 per trade (−0.25R).
+- **Worst drop along the way:** 6.0%.
+- **Luck?** Somewhere between −0.75R and +0.33R per trade, so it could be break-even.
+- **What to do:** Don't trade it with real money.
+
+_R = what one trade risks (the stop-loss distance; 0.5% of the account in these tests). −0.25R means a trade lost a quarter of what it risked, on average._
+
+<!-- details -->
+
+## Details
+
 **Period evaluated:** 2026-03-01 → 2026-09-15 (Cairo sessions) · **Generated:** 2026-12-15 18:00 UTC
 
 ## Verdict: NO EDGE OUT OF SAMPLE

@@ -1,5 +1,26 @@
 # Backtest: all strategies · BTCUSDT, ETHUSDT
 
+## In plain words
+
+**None of the 4 strategies made money reliably.** Tested on BTC, ETH, 2024-03-01 to 2024-03-10 (Bybit trades).
+
+| Strategy | Trades | Per trade | Verdict |
+|---|---|---|---|
+| Trend days only | 0 | – | Too few trades |
+| Deep sweep, limit entry | 2 | −0.99R | Too few trades |
+| Deep Sweep | 2 | −1.00R | Too few trades |
+| Wait for the turn | 2 | −1.01R | Too few trades |
+
+**All of them together, as the bot would trade:** −$250 on $25,000 (−1.0%), 2 trades, worst drop 1.0%.
+
+**What to do:** Don't trade any of them with real money.
+
+_R = what one trade risks (the stop-loss distance; 0.5% of the account in these tests). −0.25R means a trade lost a quarter of what it risked, on average._
+
+<!-- details -->
+
+## Details
+
 **Period evaluated:** 2024-03-01 → 2024-03-10 (Cairo sessions) · **Generated:** 2026-12-16 07:12 UTC
 
 4 strategies scored on **the same replay** of every real trade (each also has its own full report: tap its name).

@@ -716,7 +716,7 @@ async function refreshGh() {
   if (d.error) { $("ghRuns").innerHTML = `<p class="muted">${esc(d.error)}</p>`; return; }
   $("ghRuns").innerHTML = d.runs.length ? d.runs.map(ghRunLine).join("") : `<p class="muted">No runs yet.</p>`;
   $("ghReports").innerHTML = d.reports.length ? d.reports.map((n) =>
-    `<div class="item clickable" data-ghreport="${esc(n)}"><div class="top"><span class="sym">${esc(n)}</span><span class="tag">open</span></div></div>`).join("")
+    `<div class="item clickable" data-ghreport="${esc(n)}"><div class="top"><span class="sym">${esc(reportTitle(n))}</span><span class="tag">open</span></div></div>`).join("")
     : `<p class="muted">No reports yet.</p>`;
 }
 
@@ -766,8 +766,13 @@ async function openGhReport(name, parent) {
     const r = await api(`gh/report?name=${encodeURIComponent(name)}`);
     box.dataset.report = name;
     const back = parent ? `<button class="small-btn" id="ghBack" data-parent="${esc(parent)}">Back</button> ` : "";
-    box.innerHTML = `<div class="row between"><b>${esc(r.name)}</b><span>${back}<button class="small-btn" id="ghClose">Close</button></span></div>`
-      + mdToHtml(r.markdown, r.images || r.equity_svg_b64);
+    // Reports start with a plain-language summary; the technical part (after the marker)
+    // stays folded until asked for.
+    const [plain, details] = r.markdown.split("<!-- details -->");
+    const imgs = r.images || r.equity_svg_b64;
+    box.innerHTML = `<div class="row between"><b>${esc(reportTitle(r.name))}</b><span>${back}<button class="small-btn" id="ghClose">Close</button></span></div>`
+      + mdToHtml(plain, imgs)
+      + (details ? `<button class="small-btn" id="ghMore">Show full details</button><div id="ghDetails" hidden>${mdToHtml(details, imgs)}</div>` : "");
     box.scrollIntoView({ behavior: "smooth" });
   } catch (e) { box.innerHTML = `<p class="muted">Could not load: ${esc(e.message)}</p>`; }
 }
@@ -785,7 +790,36 @@ document.body.addEventListener("click", (ev) => {
   const back = ev.target.closest("#ghBack");
   if (back) openGhReport(back.dataset.parent, null);
 });
-document.body.addEventListener("click", (ev) => { if (ev.target.id === "ghClose") $("ghReport").hidden = true; });
+document.body.addEventListener("click", (ev) => {
+  if (ev.target.id === "ghClose") $("ghReport").hidden = true;
+  if (ev.target.id === "ghMore") {
+    const d = $("ghDetails"); d.hidden = !d.hidden;
+    ev.target.textContent = d.hidden ? "Show full details" : "Hide details";
+  }
+});
+
+// "20261216-1153-search-mean_reversion" -> "16 Dec 13:53 · Strategy search: mean reversion"
+function reportTitle(name) {
+  const [base, sub] = name.split("/");
+  const m = base.match(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})-(.*)$/);
+  if (!m) return name;
+  const when = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]));
+  const date = when.toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  let what = m[6];
+  const search = what.match(/^search-(.*)$/);
+  if (search) what = `Strategy search: ${search[1].replace(/_/g, " ")}`;
+  else {
+    const check = /-demo-check$/.test(what);
+    if (check) what = what.replace(/-demo-check$/, "");
+    const parts = what.split("-");
+    const coins = parts.filter((x) => /^[A-Z0-9]+$/.test(x)).map((x) => x.replace(/USDT$/, ""));
+    const rest = parts.filter((x) => !/^[A-Z0-9]+$/.test(x));
+    const words = { multi: "several strategies", all: "all strategies", bybit: "Bybit data" };
+    const tail = rest.map((x) => words[x] || sLabel(x)).join(", ");
+    what = `${check ? "Demo vs backtest" : "Backtest"} ${coins.join(" + ")}${tail ? ` · ${tail}` : ""}`;
+  }
+  return `${date} · ${what}${sub ? ` · ${sLabel(sub)}` : ""}`;
+}
 
 $("ghRunBtn").addEventListener("click", async () => {
   const symbols = $("ghSymbols").value.split(",").map((s) => s.trim().toUpperCase()).filter(Boolean);

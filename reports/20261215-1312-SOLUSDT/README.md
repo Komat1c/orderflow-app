@@ -1,5 +1,20 @@
 # Backtest: SOLUSDT
 
+## In plain words
+
+**Too few trades to tell whether it works.** Tested on SOL, 2026-12-12 to 2026-12-14.
+
+- **Trades:** 0, and 0% of them were winners.
+- **Result:** +$0 on a $25,000 test account (+0.0%).
+- **Worst drop along the way:** 0.0%.
+- **What to do:** Test a longer period or more coins before drawing any conclusion.
+
+_R = what one trade risks (the stop-loss distance; 0.5% of the account in these tests). −0.25R means a trade lost a quarter of what it risked, on average._
+
+<!-- details -->
+
+## Details
+
 **Period evaluated:** 2026-12-12 → 2026-12-14 (Cairo sessions) · **Generated:** 2026-12-15 13:14 UTC
 
 ## Verdict: NOT ENOUGH EVIDENCE

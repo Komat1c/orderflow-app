@@ -1,5 +1,38 @@
 # Backtest: all strategies · BTCUSDT, ETHUSDT
 
+## In plain words
+
+**None of the 16 strategies made money reliably.** Tested on BTC, ETH, 2026-10-17 to 2026-12-15.
+
+| Strategy | Trades | Per trade | Verdict |
+|---|---|---|---|
+| Conservative | 1 | +4.31R | Too few trades |
+| Quick exit | 1 | +3.87R | Too few trades |
+| Value Reclaim | 1 | +2.63R | Too few trades |
+| Standard | 2 | +1.81R | Too few trades |
+| Exhaustion | 2 | +1.65R | Too few trades |
+| MLE 2.0 Maker | 5 | +1.18R | Too few trades |
+| Active Reversal | 9 | +0.94R | Too few trades |
+| 7-day lows only | 4 | +0.82R | Too few trades |
+| Absorption | 5 | +0.70R | Too few trades |
+| Confluence | 1 | +0.62R | Too few trades |
+| Deep Sweep | 10 | +0.45R | Too few trades |
+| Fast Test | 17 | +0.15R | Too few trades |
+| Buying tail | 17 | +0.08R | Too few trades |
+| Gamma Support | 0 | – | Too few trades |
+| Delta Divergence | 13 | −0.09R | Too few trades |
+| Deep sweep + absorption | 2 | −0.25R | Too few trades |
+
+**As the bot would trade them with your account settings:** no trades (reason: the smallest BTC or ETH order costs more than your maximum order value).
+
+**What to do:** Don't trade any of them with real money.
+
+_R = what one trade risks (the stop-loss distance; 0.5% of the account in these tests). −0.25R means a trade lost a quarter of what it risked, on average._
+
+<!-- details -->
+
+## Details
+
 **Period evaluated:** 2026-10-17 → 2026-12-15 (Cairo sessions) · **Generated:** 2026-12-16 08:57 UTC
 
 16 strategies scored on **the same replay** of every real trade (each also has its own full report: tap its name).

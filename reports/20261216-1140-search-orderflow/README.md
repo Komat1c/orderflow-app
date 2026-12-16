@@ -1,5 +1,31 @@
 # Strategy search · BTCUSDT, ETHUSDT
 
+## In plain words
+
+**Nothing safe to trade.** The best one passed most tests but lost money in the final check on data it had never seen.
+It tried 12,000 combinations of settings for 6 strategy type(s) on BTC and ETH (2023-01-18 to 2025-06-20).
+
+**If each type is re-tuned on the past and then traded on the next months:**
+
+| Strategy type | Trades | Per trade | Verdict |
+|---|---|---|---|
+| Dips in an uptrend | 87 | −0.01R | About break-even |
+| Sweep and reclaim | 44 | −0.02R | About break-even |
+| Back into value | 80 | −0.04R | About break-even |
+| Wait for the turn | 163 | −0.07R | Loses |
+| Absorption | 62 | −0.29R | Loses |
+| Limit-order reversal | 91 | −0.38R | Loses |
+
+- **Closest: Wait for the turn.** 103 test trades at +0.19R; on the final unseen period 46 trades at −0.18R (failed).
+- **Why the rest were thrown out:** too few trades to judge (2,976), lost money after fees (1,502), losses piled up too deep (306).
+- **What to do:** Don't tune this idea further: try a different kind of strategy, or wait for new data to test on.
+
+_R = what one trade risks (the stop-loss distance; 0.5% of the account in these tests). −0.25R means a trade lost a quarter of what it risked, on average._
+
+<!-- details -->
+
+## Details
+
 **Data:** 2023-01-18 → 2026-01-01 · **Development:** 2023-01-18 → 2025-06-20 · **Locked holdout vault:** 2025-06-20 → 2026-01-01 · **Generated:** 2026-12-16 11:43 UTC · config `e4a89b4486ce`
 
 ## Verdict: 1 candidate(s) survived validation but FAILED the locked holdout vault: do not trade them.

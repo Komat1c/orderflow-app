@@ -30,6 +30,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from orderflow.backtest import data
+from orderflow.backtest.plain import simplify_dir
 from orderflow.backtest.portfolio import (
     AccountSizing,
     fixed_order_sizer,
@@ -424,6 +425,7 @@ def run_many(
             out, Path(args.reconcile), per, account, cal, insts,
             {n: (st.scoring.min_score, st.scoring.min_rr) for n, st in strategies.items()},
         )  # fmt: skip
+    simplify_dir(out)
     print(f"{headline}\nreport: {out / 'README.md'}")
 
 
@@ -564,6 +566,7 @@ def main() -> None:
         coverage={m.symbol: m.coverage for m in merged}, source=source,
         unfilled=_unfilled(merged, ""),
     )  # fmt: skip
+    simplify_dir(out)
     print(f"{v.label}: {v.explanation}\nreport: {out / 'README.md'}")
 
 

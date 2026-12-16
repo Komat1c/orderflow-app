@@ -139,6 +139,9 @@ def main(argv: list[str] | None = None) -> int:
     verdict = write_report(
         a.out, ds, res, cfg, costs, risk, fixed, dataset, chash, calib, audit, names
     )
+    from orderflow.backtest.plain import simplify_dir
+
+    simplify_dir(a.out)
     print(f"{verdict}\nreport: {a.out / 'README.md'}")
     if tmp is not None:
         tmp.cleanup()

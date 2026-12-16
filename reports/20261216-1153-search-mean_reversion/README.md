@@ -1,5 +1,26 @@
 # Strategy search · BTCUSDT, ETHUSDT
 
+## In plain words
+
+**Nothing worth trading was found.**
+It tried 4,000 combinations of settings for 2 strategy type(s) on BTC and ETH (2023-01-18 to 2025-06-20).
+
+**If each type is re-tuned on the past and then traded on the next months:**
+
+| Strategy type | Trades | Per trade | Verdict |
+|---|---|---|---|
+| Range trading | 132 | −0.02R | About break-even |
+| Stretch from average | 142 | −0.05R | About break-even |
+
+- **Why the rest were thrown out:** lost money after fees (921), too few trades to judge (681), losses piled up too deep (196).
+- **What to do:** Don't tune this idea further: try a different kind of strategy, or wait for new data to test on.
+
+_R = what one trade risks (the stop-loss distance; 0.5% of the account in these tests). −0.25R means a trade lost a quarter of what it risked, on average._
+
+<!-- details -->
+
+## Details
+
 **Data:** 2023-01-18 → 2026-01-01 · **Development:** 2023-01-18 → 2025-06-20 · **Locked holdout vault:** 2025-06-20 → 2026-01-01 · **Generated:** 2026-12-16 11:55 UTC · config `1c8b7adb7425`
 
 ## Verdict: NO STRATEGY SURVIVED: nothing found that holds up out of sample.

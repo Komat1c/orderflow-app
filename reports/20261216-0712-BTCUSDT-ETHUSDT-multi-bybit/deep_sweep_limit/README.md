@@ -1,5 +1,20 @@
 # Backtest: BTCUSDT, ETHUSDT · profile `deep_sweep_limit`
 
+## In plain words
+
+**Deep sweep, limit entry**: **Too few trades to tell whether it works.** Tested on BTC, ETH, 2024-03-01 to 2024-03-10 (Bybit trades).
+
+- **Trades:** 2, and 0% of them were winners.
+- **Result:** −$247 on a $25,000 test account (−1.0%), about −$124 per trade (−0.99R).
+- **Worst drop along the way:** 1.0%.
+- **What to do:** Test a longer period or more coins before drawing any conclusion.
+
+_R = what one trade risks (the stop-loss distance; 0.5% of the account in these tests). −0.25R means a trade lost a quarter of what it risked, on average._
+
+<!-- details -->
+
+## Details
+
 **Period evaluated:** 2024-03-01 → 2024-03-10 (Cairo sessions) · **Generated:** 2026-12-16 07:12 UTC
 
 ## Verdict: NOT ENOUGH EVIDENCE

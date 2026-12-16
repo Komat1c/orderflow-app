@@ -1,5 +1,20 @@
 # Backtest: BTCUSDT, ETHUSDT · profile `fast_test`
 
+## In plain words
+
+**Fast Test**: **Too few trades to tell whether it works.** Tested on BTC, ETH, 2026-10-17 to 2026-12-15.
+
+- **Trades:** 17, and 41% of them were winners.
+- **Result:** +$308 on a $25,000 test account (+1.2%), about +$18 per trade (+0.15R).
+- **Worst drop along the way:** 2.2%.
+- **What to do:** Test a longer period or more coins before drawing any conclusion.
+
+_R = what one trade risks (the stop-loss distance; 0.5% of the account in these tests). −0.25R means a trade lost a quarter of what it risked, on average._
+
+<!-- details -->
+
+## Details
+
 **Period evaluated:** 2026-10-17 → 2026-12-15 (Cairo sessions) · **Generated:** 2026-12-16 08:57 UTC
 
 ## Verdict: NOT ENOUGH EVIDENCE

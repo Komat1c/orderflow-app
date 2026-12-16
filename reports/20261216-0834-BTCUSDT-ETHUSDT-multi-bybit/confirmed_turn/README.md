@@ -1,5 +1,21 @@
 # Backtest: BTCUSDT, ETHUSDT · profile `confirmed_turn`
 
+## In plain words
+
+**Wait for the turn**: **Lost money.** Tested on BTC, ETH, 2024-01-01 to 2024-12-31 (Bybit trades).
+
+- **Trades:** 72, and 38% of them were winners.
+- **Result:** −$2,093 on a $25,000 test account (−8.4%), about −$29 per trade (−0.24R).
+- **Worst drop along the way:** 10.8%.
+- **Luck?** Somewhere between −0.48R and +0.02R per trade, so it could be break-even.
+- **What to do:** Don't trade it with real money.
+
+_R = what one trade risks (the stop-loss distance; 0.5% of the account in these tests). −0.25R means a trade lost a quarter of what it risked, on average._
+
+<!-- details -->
+
+## Details
+
 **Period evaluated:** 2024-01-01 → 2024-12-31 (Cairo sessions) · **Generated:** 2026-12-16 08:34 UTC
 
 ## Verdict: NO EDGE OUT OF SAMPLE

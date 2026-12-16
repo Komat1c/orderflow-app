@@ -1,5 +1,26 @@
 # Backtest: all strategies · BTCUSDT
 
+## In plain words
+
+**None of the 4 strategies made money reliably.** Tested on BTC, 2024-01-10 to 2024-01-12 (Bybit trades).
+
+| Strategy | Trades | Per trade | Verdict |
+|---|---|---|---|
+| Deep Sweep | 0 | – | Too few trades |
+| Deep sweep, limit entry | 0 | – | Too few trades |
+| Wait for the turn | 0 | – | Too few trades |
+| Trend days only | 0 | – | Too few trades |
+
+**As the bot would trade them with your account settings:** no trades (reason: no setups).
+
+**What to do:** Don't trade any of them with real money.
+
+_R = what one trade risks (the stop-loss distance; 0.5% of the account in these tests). −0.25R means a trade lost a quarter of what it risked, on average._
+
+<!-- details -->
+
+## Details
+
 **Period evaluated:** 2024-01-10 → 2024-01-12 (Cairo sessions) · **Generated:** 2026-12-16 06:59 UTC
 
 4 strategies scored on **the same replay** of every real trade (each also has its own full report: tap its name).

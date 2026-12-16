@@ -1,5 +1,20 @@
 # Backtest: BTCUSDT · profile `trend_days`
 
+## In plain words
+
+**Trend days only**: **Too few trades to tell whether it works.** Tested on BTC, 2024-01-10 to 2024-01-12 (Bybit trades).
+
+- **Trades:** 0, and 0% of them were winners.
+- **Result:** +$0 on a $25,000 test account (+0.0%).
+- **Worst drop along the way:** 0.0%.
+- **What to do:** Test a longer period or more coins before drawing any conclusion.
+
+_R = what one trade risks (the stop-loss distance; 0.5% of the account in these tests). −0.25R means a trade lost a quarter of what it risked, on average._
+
+<!-- details -->
+
+## Details
+
 **Period evaluated:** 2024-01-10 → 2024-01-12 (Cairo sessions) · **Generated:** 2026-12-16 06:59 UTC
 
 ## Verdict: NOT ENOUGH EVIDENCE

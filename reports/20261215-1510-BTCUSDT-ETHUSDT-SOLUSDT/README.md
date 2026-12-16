@@ -1,5 +1,20 @@
 # Backtest: BTCUSDT, ETHUSDT, SOLUSDT
 
+## In plain words
+
+**Too few trades to tell whether it works.** Tested on BTC, ETH, SOL, 2026-09-16 to 2026-12-14.
+
+- **Trades:** 19, and 37% of them were winners.
+- **Result:** −$296 on a $25,000 test account (−1.2%), about −$16 per trade (−0.12R).
+- **Worst drop along the way:** 3.6%.
+- **What to do:** Test a longer period or more coins before drawing any conclusion.
+
+_R = what one trade risks (the stop-loss distance; 0.5% of the account in these tests). −0.25R means a trade lost a quarter of what it risked, on average._
+
+<!-- details -->
+
+## Details
+
 **Period evaluated:** 2026-09-16 → 2026-12-14 (Cairo sessions) · **Generated:** 2026-12-15 16:06 UTC
 
 ## Verdict: NOT ENOUGH EVIDENCE
