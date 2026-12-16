@@ -1,32 +1,27 @@
-"""No-Cheating (Causal, Leak-Free) Multi-Strategy Backtester.
+"""No-Cheating (Causal, Leak-Free) Single-Pass Multi-Market Backtester.
 
-Enforces institutional anti-cheat guarantees on cached 1m SQLite candles (or synthetic demo):
-1. Strict Bar-t Causality + Automated Mutation Audit: perturbs all bars > t and asserts
-   every signal/score/stop/target at <= t is bit-for-bit identical.
-2. Gap Integrity: detects missing candle gaps (> 60s), drops malformed rows, and flags
-   after_gap without ever interpolating from future bars.
-3. Realistic Execution:
-   - Market entries fill strictly on the NEXT trade/bar (t + 1) + slippage + taker fee.
-   - Post-Only Maker entries fill only if future price actually trades through the limit
-     price before entry_timeout_s (zero free fills at close).
-   - Pessimistic stop-first ordering on every tick.
-4. Full Risk Gate Parity: Asia session filter, 3-consecutive-loss circuit breaker,
-   post-trade cooldown, stop-out cooldown, max open trades, max trades/day, daily loss limit.
-5. Purged + Embargoed Walk-Forward Validation: training folds strictly require
-   exit_ts <= test_start - embargo.
-6. 2x Cost Stress Test + Monte Carlo 95% Drawdown + Causal Rolling OOS Instrument Auto-Gate
-   (benches symbols with In-Sample PF < auto_gate_min_pf with zero lookahead).
+Upgraded for fast 15-100+ market sweeps on mobile:
+1. Single-Pass Feature Extraction: replays HistoryBuilder + scan_and_analyze ONCE
+   per symbol and fans closed-bar snapshots across all strategies + 1x/2x cost models
+   (6x-12x faster than replaying candles per strategy).
+2. Real Instrument Precision: uses real per-symbol tickSize / qtyStep / minNotional
+   from InstrumentCache instead of a hardcoded 0.01 placeholder.
+3. Strict Bar-t Causality + Automated Mutation Audit: perturbs bars > t and asserts
+   every signal at <= t is bit-for-bit identical.
+4. Purged + Embargoed Walk-Forward + Causal Rolling OOS Instrument Auto-Gate +
+   Per-Market Breakdown + Equity Curves.
 """
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import heapq
 import json
 import logging
 import math
 import random
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -34,18 +29,21 @@ from pathlib import Path
 from typing import Any
 
 from orderflow.core.config import EntryMode, Settings, load_settings, parse_interval
-from orderflow.core.models import AssetClass, Instrument, Trade
+from orderflow.core.models import Instrument, Trade
 from orderflow.core.sessions import SessionCalendar
 from orderflow.execution.risk import _in_asia_session
 from orderflow.modules.scoring import score_setup
-from orderflow.pipeline.replay import HistoryBuilder, scan_and_analyze
+from orderflow.pipeline.replay import HistoryBuilder, ScanResult, scan_and_analyze
 from orderflow.runtime.arena import build_profile_settings, discover_strategies
 from orderflow.runtime.warmup import klines_to_trades
 from orderflow.storage.candle_cache import ONE_MIN_MS, CandleCache
+from orderflow.storage.instrument_cache import default_instrument, resolve_universe_and_instruments
 
 log = logging.getLogger("orderflow.no_cheat")
 UTC = timezone.utc
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+ProgressCallback = Callable[[int, int, str, str], None]
 
 
 @dataclass
@@ -206,21 +204,52 @@ def replay_symbol_causal(
     cost_multiplier: float = 1.0,
     gap_timestamps_ms: set[int] | None = None,
 ) -> list[CausalCandidate]:
-    """Replay trades strictly causally through HistoryBuilder -> scan -> score -> tick fills."""
-    cal = SessionCalendar.from_settings(settings.session)
-    hb = HistoryBuilder(instrument, settings, cal)
-    fm = AntiCheatFillModel.from_settings(settings, instrument.tick_size, cost_multiplier)
-    step = parse_interval(settings.footprint.interval)
-    warmup_sessions = max(
-        settings.scanner.atr_period_sessions,
-        max(settings.scanner.lookback_sessions) + 1,
+    """Single-strategy causal replay helper (preserved for direct callers and tests)."""
+    res = replay_symbol_multi_strategy(
+        {"single": settings},
+        instrument,
+        trades,
+        evaluate_from,
+        cost_multipliers=(cost_multiplier,),
+        gap_timestamps_ms=gap_timestamps_ms,
     )
-    post_only = settings.scoring.entry is EntryMode.LIMIT_POST_ONLY
-    timeout_s = float(settings.execution.entry_timeout_s)
+    return res["single"][cost_multiplier]
+
+
+def replay_symbol_multi_strategy(
+    strategy_settings: dict[str, Settings],
+    instrument: Instrument,
+    trades: Iterable[Trade],
+    evaluate_from: datetime,
+    *,
+    cost_multipliers: tuple[float, ...] = (1.0, 2.0),
+    gap_timestamps_ms: set[int] | None = None,
+) -> dict[str, dict[float, list[CausalCandidate]]]:
+    """Single-pass replay: builds bars & scans ONCE per symbol and fans out across all strategies."""
+    first_s = next(iter(strategy_settings.values()))
+    cal = SessionCalendar.from_settings(first_s.session)
+    hb = HistoryBuilder(instrument, first_s, cal)
+    step = parse_interval(first_s.footprint.interval)
+    warmup_sessions = max(
+        first_s.scanner.atr_period_sessions,
+        max(first_s.scanner.lookback_sessions) + 1,
+    )
     gaps = gap_timestamps_ms or set()
 
-    open_cands: list[CausalCandidate] = []
-    all_cands: list[CausalCandidate] = []
+    fill_models: dict[str, dict[float, AntiCheatFillModel]] = {
+        name: {
+            mult: AntiCheatFillModel.from_settings(s, instrument.tick_size, mult)
+            for mult in cost_multipliers
+        }
+        for name, s in strategy_settings.items()
+    }
+    open_cands: dict[str, dict[float, list[CausalCandidate]]] = {
+        name: {mult: [] for mult in cost_multipliers} for name in strategy_settings
+    }
+    all_cands: dict[str, dict[float, list[CausalCandidate]]] = {
+        name: {mult: [] for mult in cost_multipliers} for name in strategy_settings
+    }
+
     next_scan: datetime | None = None
     last_price: float | None = None
     last_ts: datetime | None = None
@@ -231,12 +260,19 @@ def replay_symbol_causal(
         ts = trade.ts
         last_price, last_ts = px, ts
 
-        still_open: list[CausalCandidate] = []
-        for c in open_cands:
-            step_candidate(c, px, ts, fm)
-            if not c.closed:
-                still_open.append(c)
-        open_cands = still_open
+        # Advance open candidates on this print BEFORE scanning new setups
+        for name in strategy_settings:
+            for mult in cost_multipliers:
+                cur_list = open_cands[name][mult]
+                if not cur_list:
+                    continue
+                fm = fill_models[name][mult]
+                still: list[CausalCandidate] = []
+                for c in cur_list:
+                    step_candidate(c, px, ts, fm)
+                    if not c.closed:
+                        still.append(c)
+                open_cands[name][mult] = still
 
         hb.on_trade(trade, footprint=True)
         if next_scan is None:
@@ -250,40 +286,58 @@ def replay_symbol_causal(
 
         bar_ms = int(ts.timestamp() * 1000)
         bar_floor_ms = bar_ms - (bar_ms % ONE_MIN_MS)
-        is_gap = bar_floor_ms in gaps
-
-        result = scan_and_analyze(hb.snapshot(closed_bars_only=True), settings, cal, None, None)
-        if result is None:
-            continue
-        sig = score_setup(result, settings)
-        if not sig.accepted or sig.stop is None or sig.risk is None or sig.rr is None:
-            continue
-        if is_gap:
+        if bar_floor_ms in gaps:
             continue
 
-        seq += 1
-        cand = CausalCandidate(
-            cid=f"{instrument.symbol}-{seq}",
-            symbol=instrument.symbol,
-            signal_ts=ts,
-            score=float(sig.score),
-            rr=float(sig.rr),
-            entry_ref=float(sig.entry),
-            risk_per_unit=float(sig.risk),
-            stop=float(sig.stop),
-            targets=[(float(t.price), float(t.allocation)) for t in sig.targets],
-            post_only=post_only,
-            entry_timeout_s=timeout_s,
-            after_gap=is_gap,
+        # Run modules 1-7 ONCE for this closed bar
+        scan_res: ScanResult | None = scan_and_analyze(
+            hb.snapshot(closed_bars_only=True), first_s, cal, None, None
         )
-        all_cands.append(cand)
-        open_cands.append(cand)
+        if scan_res is None:
+            continue
+
+        # Score and spawn candidates per strategy
+        for name, s in strategy_settings.items():
+            sig = score_setup(scan_res, s)
+            if not sig.accepted or sig.stop is None or sig.risk is None or sig.rr is None:
+                continue
+            post_only = s.scoring.entry is EntryMode.LIMIT_POST_ONLY
+            timeout_s = float(s.execution.entry_timeout_s)
+            targets = [(float(t.price), float(t.allocation)) for t in sig.targets]
+            for mult in cost_multipliers:
+                seq += 1
+                cand = CausalCandidate(
+                    cid=f"{instrument.symbol}-{name}-{seq}",
+                    symbol=instrument.symbol,
+                    signal_ts=ts,
+                    score=float(sig.score),
+                    rr=float(sig.rr),
+                    entry_ref=float(sig.entry),
+                    risk_per_unit=float(sig.risk),
+                    stop=float(sig.stop),
+                    targets=list(targets),
+                    post_only=post_only,
+                    entry_timeout_s=timeout_s,
+                    after_gap=False,
+                )
+                all_cands[name][mult].append(cand)
+                open_cands[name][mult].append(cand)
 
     if last_price is not None and last_ts is not None:
-        for c in open_cands:
-            if c.entry is not None and not c.closed:
-                _close_leg(c, last_price - fm.slip, fm.taker, c._left, last_ts, "end_of_data")
-    return [c for c in all_cands if c.entry is not None and c.closed]
+        for name in strategy_settings:
+            for mult in cost_multipliers:
+                fm = fill_models[name][mult]
+                for c in open_cands[name][mult]:
+                    if c.entry is not None and not c.closed:
+                        _close_leg(c, last_price - fm.slip, fm.taker, c._left, last_ts, "end_of_data")
+
+    return {
+        name: {
+            mult: [c for c in all_cands[name][mult] if c.entry is not None and c.closed]
+            for mult in cost_multipliers
+        }
+        for name in strategy_settings
+    }
 
 
 def verify_causality_mutation(
@@ -336,7 +390,7 @@ def simulate_portfolio_strict(
     start_equity: float = 10_000.0,
     allowed_symbols: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Portfolio simulation enforcing ALL live risk gates (Asia, streak, cooldowns, daily loss)."""
+    """Portfolio simulation enforcing ALL live risk gates + per-market & equity curve outputs."""
     risk = settings.risk
     equity = start_equity
     open_by_symbol: dict[str, CausalCandidate] = {}
@@ -376,7 +430,16 @@ def simulate_portfolio_strict(
                 consecutive_losses += 1
             elif pnl > 0:
                 consecutive_losses = 0
-            taken.append({"symbol": c.symbol, "r": c.r, "pnl": pnl, "exit_ts": ex_ts, "reason": c.exit_reason})
+            taken.append(
+                {
+                    "symbol": c.symbol,
+                    "r": c.r,
+                    "pnl": pnl,
+                    "entry_ts": c.entry_ts.isoformat() if c.entry_ts else None,
+                    "exit_ts": ex_ts.isoformat(),
+                    "reason": c.exit_reason,
+                }
+            )
             curve.append(equity)
 
     def skip(reason: str) -> None:
@@ -455,6 +518,39 @@ def simulate_portfolio_strict(
         if peak > 0:
             max_dd = max(max_dd, (peak - v) / peak)
 
+    # Per-market breakdown
+    by_market: dict[str, list[dict[str, Any]]] = {}
+    for t in taken:
+        by_market.setdefault(t["symbol"], []).append(t)
+    market_rows: list[dict[str, Any]] = []
+    for sym, m_trades in by_market.items():
+        m_pnls = [x["pnl"] for x in m_trades]
+        m_rs = [x["r"] for x in m_trades]
+        m_wins = [p for p in m_pnls if p > 0]
+        m_losses = [p for p in m_pnls if p <= 0]
+        m_gw = sum(m_wins)
+        m_gl = abs(sum(m_losses))
+        m_pf = (m_gw / m_gl) if m_gl > 0 else (None if not m_wins else 99.0)
+        market_rows.append(
+            {
+                "symbol": sym,
+                "trades": len(m_trades),
+                "win_rate_pct": round(len(m_wins) / len(m_trades) * 100.0, 1),
+                "expectancy_r": round(sum(m_rs) / len(m_rs), 3),
+                "profit_factor": None if m_pf is None else round(m_pf, 2),
+                "net_pnl": round(sum(m_pnls), 2),
+            }
+        )
+    market_rows.sort(key=lambda m: (m["net_pnl"], m["expectancy_r"]), reverse=True)
+
+    # Downsample equity curve to at most 120 points for fast UI rendering
+    if len(curve) > 120:
+        step_idx = len(curve) / 120.0
+        sampled_curve = [round(curve[int(i * step_idx)], 2) for i in range(120)]
+        sampled_curve[-1] = round(curve[-1], 2)
+    else:
+        sampled_curve = [round(v, 2) for v in curve]
+
     return {
         "trades": len(taken),
         "win_rate_pct": round((len(wins) / len(taken) * 100.0) if taken else 0.0, 1),
@@ -463,6 +559,8 @@ def simulate_portfolio_strict(
         "net_pnl": round(equity - start_equity, 2),
         "return_pct": round(((equity - start_equity) / start_equity * 100.0), 2),
         "max_drawdown_pct": round(max_dd * 100.0, 2),
+        "equity_curve": sampled_curve,
+        "by_market": market_rows,
         "rs": rs,
         "skipped": skipped,
         "taken": taken,
@@ -575,8 +673,11 @@ def run_multi_strategy_no_cheat(
     days: int = 30,
     strategies: list[str] | None = None,
     demo: bool = False,
+    instruments: dict[str, Instrument] | None = None,
+    on_progress: ProgressCallback | None = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
-    """Compare all strategies side-by-side under strict no-cheating rules."""
+    """Compare all strategies across many markets in a single causal pass per symbol."""
     cal = SessionCalendar.from_settings(base_settings.session)
     strat_list = strategies or discover_strategies(config_dir)
     venue = base_settings.runtime.venue
@@ -584,11 +685,30 @@ def run_multi_strategy_no_cheat(
     start = end - timedelta(days=days)
     eval_from = start + timedelta(days=min(10, max(2, days // 3)))
 
-    streams: dict[str, tuple[Instrument, list[Trade], set[int], int]] = {}
-    for sym in symbols:
-        inst = Instrument(
-            sym, venue, AssetClass.CRYPTO_PERP, Decimal("0.01"), Decimal("0.001"), Decimal("5")
-        )
+    strat_settings: dict[str, Settings] = {
+        name: build_profile_settings(base_settings, config_dir, name, force_paper=True)
+        for name in strat_list
+    }
+    stress_mult = float(getattr(base_settings.backtest, "cost_stress_multiplier", 2.0))
+    mults = (1.0, stress_mult)
+
+    pooled_cands: dict[str, dict[float, list[CausalCandidate]]] = {
+        name: {m: [] for m in mults} for name in strat_list
+    }
+    causality_audit: dict[str, Any] = {"passed": True, "checked_signals": 0}
+    audited = False
+    dropped_total = 0
+    markets_with_data = 0
+    total_syms = max(1, len(symbols))
+
+    for idx, sym in enumerate(symbols):
+        if cancel_check and cancel_check():
+            raise RuntimeError("backtest cancelled")
+        if on_progress:
+            on_progress(idx, total_syms, sym, f"Replaying {sym} ({idx + 1}/{total_syms})")
+
+        inst = (instruments or {}).get(sym) or default_instrument(sym, venue)
+        gap_set: set[int] = set()
         if demo or cache_path is None or not cache_path.exists():
             from orderflow.backtest.__main__ import demo_trades
 
@@ -599,46 +719,59 @@ def run_multi_strategy_no_cheat(
             t_list = list(demo_trades(inst, cal, first_day, last_day))
             if t_list:
                 end = max(end, t_list[-1].ts + timedelta(seconds=1))
-            streams[sym] = (inst, t_list, set(), 0)
         else:
             with CandleCache(cache_path) as cache:
                 raw_rows = cache.get_binance_rows(venue.value, sym, start, end)
             clean_rows, gap_set, dropped = validate_candles_no_interpolation(raw_rows)
+            dropped_total += dropped
             t_list = list(klines_to_trades(clean_rows, inst))
-            streams[sym] = (inst, t_list, gap_set, dropped)
 
-    causality_audit: dict[str, Any] = {"passed": True, "checked_signals": 0}
-    for sym, (inst, t_list, _, _) in streams.items():
-        if t_list:
+        if not t_list:
+            continue
+        markets_with_data += 1
+
+        if not audited:
             causality_audit = verify_causality_mutation(base_settings, inst, t_list, eval_from)
             causality_audit["symbol"] = sym
-            break
+            audited = True
 
-    stress_mult = float(getattr(base_settings.backtest, "cost_stress_multiplier", 2.0))
+        sym_res = replay_symbol_multi_strategy(
+            strat_settings,
+            inst,
+            t_list,
+            eval_from,
+            cost_multipliers=mults,
+            gap_timestamps_ms=gap_set,
+        )
+        for name in strat_list:
+            for m in mults:
+                pooled_cands[name][m].extend(sym_res[name][m])
+
+    if on_progress:
+        on_progress(total_syms, total_syms, "portfolio", "Running purged walk-forward & Monte Carlo…")
+
     leaderboard: list[dict[str, Any]] = []
-    for name in strat_list:
-        s = build_profile_settings(base_settings, config_dir, name, force_paper=True)
-        cands_1x: list[CausalCandidate] = []
-        cands_2x: list[CausalCandidate] = []
-        for sym, (inst, t_list, gap_set, _) in streams.items():
-            if not t_list:
-                continue
-            cands_1x.extend(
-                replay_symbol_causal(
-                    s, inst, t_list, eval_from, cost_multiplier=1.0, gap_timestamps_ms=gap_set
-                )
-            )
-            cands_2x.extend(
-                replay_symbol_causal(
-                    s, inst, t_list, eval_from, cost_multiplier=stress_mult, gap_timestamps_ms=gap_set
-                )
-            )
+    market_totals: dict[str, dict[str, Any]] = {}
 
-        wf_1x = purged_walk_forward_oos(cands_1x, s, cal, eval_from, end)
-        wf_2x = purged_walk_forward_oos(cands_2x, s, cal, eval_from, end)
+    for name in strat_list:
+        s = strat_settings[name]
+        wf_1x = purged_walk_forward_oos(pooled_cands[name][1.0], s, cal, eval_from, end)
+        wf_2x = purged_walk_forward_oos(pooled_cands[name][stress_mult], s, cal, eval_from, end)
         oos1 = wf_1x["oos"]
         oos2 = wf_2x["oos"]
         survived_2x = (oos2["profit_factor"] or 0.0) >= 1.0 and oos2["trades"] > 0
+
+        for mrow in oos1.get("by_market", []):
+            msym = mrow["symbol"]
+            agg = market_totals.setdefault(
+                msym,
+                {"symbol": msym, "trades": 0, "net_pnl": 0.0, "exp_sum": 0.0, "strategies": 0},
+            )
+            agg["trades"] += mrow["trades"]
+            agg["net_pnl"] += mrow["net_pnl"]
+            agg["exp_sum"] += mrow["expectancy_r"]
+            agg["strategies"] += 1
+
         leaderboard.append(
             {
                 "strategy": name,
@@ -656,6 +789,8 @@ def run_multi_strategy_no_cheat(
                 "is_expectancy_r": wf_1x["in_sample"]["expectancy_r"],
                 "purged_trades": wf_1x["purged_trades"],
                 "auto_gate_benched": wf_1x["auto_gate_benched"],
+                "equity_curve": oos1.get("equity_curve", []),
+                "by_market": oos1.get("by_market", []),
             }
         )
 
@@ -668,24 +803,39 @@ def run_multi_strategy_no_cheat(
         ),
         reverse=True,
     )
+    market_summary = [
+        {
+            "symbol": m["symbol"],
+            "trades": m["trades"],
+            "strategies_active": m["strategies"],
+            "avg_expectancy_r": round(m["exp_sum"] / max(1, m["strategies"]), 3),
+            "net_pnl": round(m["net_pnl"], 2),
+        }
+        for m in market_totals.values()
+    ]
+    market_summary.sort(key=lambda x: (x["net_pnl"], x["avg_expectancy_r"]), reverse=True)
+
     return {
         "generated_at": datetime.now(UTC).isoformat(),
         "mode": "demo" if demo else "cached_candles",
         "symbols": symbols,
+        "markets_requested": len(symbols),
+        "markets_with_data": markets_with_data,
         "days": days,
         "causality_audit": causality_audit,
-        "dropped_corrupt_candles": sum(v[3] for v in streams.values()),
+        "dropped_corrupt_candles": dropped_total,
         "strategies": leaderboard,
+        "markets": market_summary,
     }
 
 
 def format_markdown_report(report: dict[str, Any]) -> str:
     audit = report["causality_audit"]
     lines = [
-        "# Orderflow No-Cheating Multi-Strategy Backtest Report",
+        "# Orderflow No-Cheating Multi-Market Backtest Report",
         "",
         f"- **Generated:** {report['generated_at']}",
-        f"- **Data source:** {report['mode']} ({', '.join(report['symbols'])}, {report['days']}d)",
+        f"- **Markets:** {report.get('markets_with_data', len(report['symbols']))}/{report.get('markets_requested', len(report['symbols']))} ({report['days']}d)",
         f"- **Causality mutation audit:** {'PASS' if audit.get('passed') else 'FAIL'} "
         f"(checked {audit.get('checked_signals', 0)} signals)",
         f"- **Corrupt candles dropped (never interpolated):** {report['dropped_corrupt_candles']}",
@@ -706,9 +856,10 @@ def format_markdown_report(report: dict[str, Any]) -> str:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run No-Cheating Multi-Strategy Backtest.")
+    parser = argparse.ArgumentParser(description="Run No-Cheating Multi-Market Backtest.")
     parser.add_argument("--config", default="config/settings.yaml")
     parser.add_argument("--overrides", default="config/overrides.yaml")
+    parser.add_argument("--universe", default="custom", help="custom | cached | top_15 | top_30 | top_50 | top_100")
     parser.add_argument("--symbols", default="BTCUSDT,ETHUSDT,SOLUSDT")
     parser.add_argument("--days", type=int, default=30)
     parser.add_argument("--strategies", default=None, help="Comma-separated strategy names")
@@ -721,11 +872,29 @@ def main() -> None:
     settings = load_settings(args.config, ov)
     config_dir = Path(args.config).resolve().parent
     cache_path = Path(settings.runtime.candle_cache_path)
-    symbols = [s.strip().upper() for s in args.symbols.split(",") if s.strip()]
+    raw_syms = [s.strip().upper() for s in args.symbols.split(",") if s.strip()]
     strats = [s.strip() for s in args.strategies.split(",") if s.strip()] if args.strategies else None
 
+    symbols, inst_map = asyncio.run(
+        resolve_universe_and_instruments(
+            cache_path=cache_path,
+            venue=settings.runtime.venue,
+            universe_mode=args.universe,
+            custom_symbols=raw_syms,
+            bybit_rest=settings.data.bybit_linear.rest_base_url,
+            quote_coin=settings.screener.quote_coin,
+            timeout_s=settings.data.http_timeout_s,
+        )
+    )
     report = run_multi_strategy_no_cheat(
-        settings, config_dir, cache_path, symbols, days=args.days, strategies=strats, demo=args.demo
+        settings,
+        config_dir,
+        cache_path,
+        symbols,
+        days=args.days,
+        strategies=strats,
+        demo=args.demo,
+        instruments=inst_map,
     )
     md = format_markdown_report(report)
     out_md = Path(args.out)

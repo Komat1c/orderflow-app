@@ -353,6 +353,13 @@ class Api:
             if parts == ["cache", "status"]:
                 from orderflow.runtime.arena_api import get_cache_status
                 return ok(get_cache_status(rt))
+            if len(parts) == 2 and parts[0] == "jobs":
+                from orderflow.runtime.arena_api import get_job_status
+                job = get_job_status(parts[1])
+                return ok(job) if job is not None else bad("unknown job", 404)
+            if parts == ["backtest", "last"]:
+                from orderflow.runtime.arena_api import get_last_backtest_report
+                return ok(get_last_backtest_report(rt))
             return bad("not found", 404)
         if method != "POST":
             return bad("method not allowed", 405)
@@ -382,6 +389,37 @@ class Api:
             except (TypeError, ValueError):
                 return bad("days must be an integer")
             return ok(await trigger_cache_download(rt, syms, days))
+        if parts == ["cache", "start"]:
+            from orderflow.runtime.arena_api import start_cache_download_job
+            syms = payload.get('symbols')
+            if syms is not None and not isinstance(syms, list):
+                return bad("symbols must be a list")
+            try:
+                days = int(payload.get('days', 30))
+            except (TypeError, ValueError):
+                return bad("days must be an integer")
+            return ok(await start_cache_download_job(rt, syms, days, str(payload.get('universe', 'custom'))))
+        if parts == ["backtest", "start"]:
+            from orderflow.runtime.arena_api import start_backtest_job
+            syms = payload.get('symbols')
+            if syms is not None and not isinstance(syms, list):
+                return bad("symbols must be a list")
+            strats = payload.get('strategies')
+            if strats is not None and not isinstance(strats, list):
+                return bad("strategies must be a list")
+            try:
+                days = int(payload.get('days', 21))
+            except (TypeError, ValueError):
+                return bad("days must be an integer")
+            return ok(
+                await start_backtest_job(
+                    rt, syms, days, strats, bool(payload.get('demo', False)),
+                    str(payload.get('universe', 'custom')), bool(payload.get('auto_download', False)),
+                )
+            )
+        if len(parts) == 3 and parts[0] == "jobs" and parts[2] == "cancel":
+            from orderflow.runtime.arena_api import cancel_job
+            return ok(cancel_job(parts[1]))
         if parts == ["backtest", "run"]:
             from orderflow.runtime.arena_api import run_backtest_payload
             syms = payload.get("symbols")

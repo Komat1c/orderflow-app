@@ -84,35 +84,46 @@
     <div id="otherhistory" class="list"></div>
   </section>
 
-  <!-- 4. BACKTEST & CANDLE CACHE -->
+  <!-- 4. MULTI-MARKET BACKTEST & CANDLE CACHE -->
   <section id="tab-backtest" class="tab">
-    <h2>Candle History Cache</h2>
+    <h2>Multi-Market Universe &amp; Cache</h2>
     <div class="card">
-      <p class="small muted">Pre-download 1m candles to SQLite so restarts and backtests run immediately.</p>
+      <p class="small muted">Select a Bybit USDT-Perp universe (sorted by 24h volume) or custom coins, pre-download candles, and backtest everything in the background.</p>
       <div class="form-row">
-        <input id="dlSymbols" value="BTCUSDT,ETHUSDT,SOLUSDT" placeholder="Symbols">
-        <input id="dlDays" type="number" value="30" min="2" max="60" style="width:74px">
+        <select id="btUniverse" style="flex:1;min-height:36px;border-radius:8px;padding:6px 10px;background:var(--bg);color:var(--fg);border:1px solid var(--line);font:inherit">
+          <option value="top_15">Top 15 Liquid Markets (Bybit)</option>
+          <option value="top_30" selected>Top 30 Liquid Markets (Bybit)</option>
+          <option value="top_50">Top 50 Liquid Markets (Bybit)</option>
+          <option value="top_100">Top 100 Liquid Markets (Bybit)</option>
+          <option value="cached">All Cached Markets in SQLite</option>
+          <option value="custom">Custom Watchlist</option>
+        </select>
+        <input id="btDays" type="number" value="21" min="5" max="60" style="width:74px" title="Days">
+      </div>
+      <div id="customSymsRow" class="form-row" style="margin-top:8px" hidden>
+        <input id="btSymbols" value="BTCUSDT,ETHUSDT,SOLUSDT" placeholder="BTCUSDT,ETHUSDT,SOLUSDT">
       </div>
       <div class="row gap" style="margin-top:8px">
-        <button id="dlBtn" class="primary small-btn">Download Candles</button>
-        <button id="cacheRefreshBtn" class="small-btn">Check Cache</button>
+        <label class="small row" style="gap:6px"><input id="btAutoDl" type="checkbox" checked> Auto-sync candles</label>
+        <label class="small row" style="gap:6px"><input id="btDemo" type="checkbox"> Demo data</label>
+      </div>
+      <div class="row gap" style="margin-top:10px">
+        <button id="btRunBtn" class="primary small-btn">Backtest Everything</button>
+        <button id="dlBtn" class="small-btn">Download Universe</button>
+        <button id="btCancelBtn" class="danger small-btn" hidden>Cancel</button>
+      </div>
+      <div id="jobBox" style="margin-top:10px" hidden>
+        <div class="row between small"><span id="jobMsg">Running…</span><b id="jobPct">0%</b></div>
+        <div style="height:6px;background:var(--line);border-radius:99px;overflow:hidden;margin-top:4px">
+          <div id="jobBar" style="height:100%;width:0%;background:var(--accent);transition:width .25s"></div>
+        </div>
       </div>
       <div id="cacheStatus" class="sub" style="margin-top:8px">Checking cache…</div>
     </div>
 
-    <h2>No-Cheating Multi-Strategy Backtest</h2>
+    <h2>Strategy Ranking (Out-of-Sample)</h2>
     <div class="card">
-      <p class="small muted">Causal bar-by-bar replay, future-mutation audit, purged walk-forward, and 2× cost stress.</p>
-      <div class="form-row">
-        <input id="btSymbols" value="BTCUSDT,ETHUSDT,SOLUSDT" placeholder="Symbols">
-        <input id="btDays" type="number" value="21" min="5" max="60" style="width:74px">
-      </div>
-      <div class="row gap" style="margin-top:8px">
-        <label class="small row" style="gap:6px"><input id="btDemo" type="checkbox"> Demo data</label>
-        <span class="grow"></span>
-        <button id="btRunBtn" class="primary small-btn">Run Anti-Cheat Backtest</button>
-      </div>
-      <div id="btAudit" class="sub" style="margin-top:8px"></div>
+      <div id="btAudit" class="sub">Run a multi-market backtest to compare every strategy across all selected coins.</div>
       <div class="table-wrap" style="margin-top:8px">
         <table>
           <thead>
@@ -120,7 +131,22 @@
               <th>Strategy</th><th>OOS</th><th>Win%</th><th>Exp</th><th>PF 1×</th><th>PF 2×</th><th>Net</th><th>MC DD</th><th>2×</th>
             </tr>
           </thead>
-          <tbody id="btBody"><tr><td colspan="9" class="muted">Tap Run Anti-Cheat Backtest to rank all strategies.</td></tr></tbody>
+          <tbody id="btBody"><tr><td colspan="9" class="muted">No backtest run yet.</td></tr></tbody>
+        </table>
+      </div>
+      <canvas id="btCurve" height="140" style="margin-top:10px" hidden></canvas>
+    </div>
+
+    <h2>Per-Market Breakdown</h2>
+    <div class="card">
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Market</th><th>Trades</th><th>Strategies</th><th>Avg Exp</th><th>Net P&amp;L</th>
+            </tr>
+          </thead>
+          <tbody id="btMarketsBody"><tr><td colspan="5" class="muted">Market breakdown appears after a backtest completes.</td></tr></tbody>
         </table>
       </div>
     </div>

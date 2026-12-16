@@ -53,6 +53,7 @@ document.querySelectorAll("nav.bottom-nav button").forEach((b) => b.addEventList
   b.classList.add("active");
   $(`tab-${b.dataset.tab}`).classList.add("active");
   if (b.dataset.tab === "backtest") loadCacheStatus();
+loadLastBacktest();
   refreshSlow();
 }));
 
@@ -313,56 +314,167 @@ async function showDetail(sym) {
   $("detail").showModal();
 }
 
-// ---------------------------------------------------------------- backtest & candle cache
+// ---------------------------------------------------------------- backtest & multi-market cache
+let activeJobId = null;
+let jobTimer = null;
+
+function syncUniverseUI() {
+  const u = $("btUniverse");
+  if (u) $("customSymsRow").hidden = u.value !== "custom";
+}
+if ($("btUniverse")) {
+  $("btUniverse").addEventListener("change", syncUniverseUI);
+  syncUniverseUI();
+}
+
 async function loadCacheStatus() {
   try {
     const d = await api("cache/status");
-    const items = (d.series || []).map((x) => `${x.symbol}: ${x.candles.toLocaleString()} candles (~${x.days}d)`).join(" · ");
-    $("cacheStatus").textContent = items || "Cache is empty. Tap Download Candles to pre-fetch.";
+    const count = d.market_count || 0;
+    const total = (d.total_candles || 0).toLocaleString();
+    const preview = (d.series || []).slice(0, 6).map((x) => `${x.symbol} (${x.days}d)`).join(", ");
+    $("cacheStatus").textContent = count
+      ? `Cached: ${count} markets (${total} 1m bars)${preview ? " · " + preview + (count > 6 ? "…" : "") : ""}`
+      : "Cache empty — tap Download Universe or enable Auto-sync candles.";
   } catch (e) {
     $("cacheStatus").textContent = `Cache error: ${e.message}`;
   }
 }
 
-$("cacheRefreshBtn").addEventListener("click", loadCacheStatus);
+function drawBacktestCurve(curves) {
+  const c = $("btCurve");
+  if (!c || !curves || !curves.length) return;
+  c.hidden = false;
+  const dpr = window.devicePixelRatio || 1, w = Math.max(c.clientWidth || 300, 220), h = 140;
+  c.width = w * dpr; c.height = h * dpr;
+  const g = c.getContext("2d"); g.scale(dpr, dpr); g.clearRect(0, 0, w, h);
+  const allVals = curves.flatMap((x) => x.pts);
+  if (!allVals.length) return;
+  const lo = Math.min(...allVals), hi = Math.max(...allVals), pad = 10, span = hi - lo || 1;
+  const colors = ["#38bdf8", "#22c55e", "#f59e0b", "#a78bfa", "#f472b6", "#34d399"];
+  curves.forEach((series, idx) => {
+    const pts = series.pts;
+    if (pts.length < 2) return;
+    g.strokeStyle = colors[idx % colors.length];
+    g.lineWidth = idx === 0 ? 2.2 : 1.3;
+    g.beginPath();
+    pts.forEach((v, i) => {
+      const x = pad + (i * (w - 2 * pad)) / Math.max(pts.length - 1, 1);
+      const y = h - pad - ((v - lo) * (h - 2 * pad)) / span;
+      i ? g.lineTo(x, y) : g.moveTo(x, y);
+    });
+    g.stroke();
+  });
+}
+
+function renderBacktestReport(d) {
+  if (!d) return;
+  const ok = d.causality_audit && d.causality_audit.passed;
+  const mCount = `${d.markets_with_data ?? d.symbols.length}/${d.markets_requested ?? d.symbols.length}`;
+  $("btAudit").innerHTML = `Markets: <b>${esc(mCount)}</b> (${d.days}d) · Causality: <span class="${ok ? "pos" : "neg"}">${ok ? "PASS" : "FAIL"}</span> (${d.causality_audit.checked_signals} sigs) · Corrupt dropped: ${d.dropped_corrupt_candles}`;
+  const strats = d.strategies || [];
+  $("btBody").innerHTML = strats.map((r) => `
+    <tr>
+      <td><b>${esc(r.label)}</b></td>
+      <td>${r.oos_trades}</td>
+      <td>${num(r.oos_win_rate_pct, 0)}%</td>
+      <td>${signed(r.oos_expectancy_r, "R")}</td>
+      <td>${r.oos_profit_factor === null ? "–" : num(r.oos_profit_factor)}</td>
+      <td>${r.stress_2x_pf === null ? "–" : num(r.stress_2x_pf)}</td>
+      <td>${signed(r.oos_net_pnl)}</td>
+      <td>${num(r.mc_dd_95_pct, 1)}%</td>
+      <td class="${r.survived_2x_stress ? "pos" : "neg"}">${r.survived_2x_stress ? "PASS" : "FAIL"}</td>
+    </tr>`).join("") || `<tr><td colspan="9" class="muted">No OOS trades generated.</td></tr>`;
+
+  drawBacktestCurve(strats.slice(0, 4).filter((s) => (s.equity_curve || []).length > 1).map((s) => ({ label: s.label, pts: s.equity_curve })));
+
+  const mkts = d.markets || [];
+  $("btMarketsBody").innerHTML = mkts.map((m) => `
+    <tr>
+      <td><b>${esc(m.symbol)}</b></td>
+      <td>${m.trades}</td>
+      <td>${m.strategies_active}</td>
+      <td>${signed(m.avg_expectancy_r, "R")}</td>
+      <td>${signed(m.net_pnl)}</td>
+    </tr>`).join("") || `<tr><td colspan="5" class="muted">No market trades recorded.</td></tr>`;
+}
+
+function startPollingJob(jobId, onComplete) {
+  activeJobId = jobId;
+  $("jobBox").hidden = false;
+  $("btCancelBtn").hidden = false;
+  $("btRunBtn").disabled = true;
+  $("dlBtn").disabled = true;
+  clearInterval(jobTimer);
+  jobTimer = setInterval(async () => {
+    try {
+      const j = await api(`jobs/${jobId}`);
+      const pct = j.total > 0 ? Math.min(100, Math.round((j.done / j.total) * 100)) : 0;
+      $("jobMsg").textContent = j.message || j.status;
+      $("jobPct").textContent = `${pct}%`;
+      $("jobBar").style.width = `${pct}%`;
+      if (j.status !== "running") {
+        clearInterval(jobTimer);
+        activeJobId = null;
+        $("btCancelBtn").hidden = true;
+        $("btRunBtn").disabled = false;
+        $("dlBtn").disabled = false;
+        if (j.status === "completed") {
+          toast(j.message || "Completed");
+          if (onComplete) await onComplete(j.result);
+        } else if (j.status === "failed") {
+          toast(`Failed: ${j.error || "error"}`);
+        }
+      }
+    } catch (e) {
+      clearInterval(jobTimer);
+      $("btCancelBtn").hidden = true;
+      $("btRunBtn").disabled = false;
+      $("dlBtn").disabled = false;
+    }
+  }, 900);
+}
+
+$("btCancelBtn").addEventListener("click", async () => {
+  if (!activeJobId) return;
+  try { await api(`jobs/${activeJobId}/cancel`, "POST"); toast("Cancelling…"); } catch (_) {}
+});
+
 $("dlBtn").addEventListener("click", async () => {
-  $("cacheStatus").textContent = "Downloading 1m candles into SQLite…";
   try {
-    const syms = $("dlSymbols").value.split(",").map((s) => s.trim()).filter(Boolean);
-    const days = parseInt($("dlDays").value || "30", 10);
-    await api("cache/download", "POST", { symbols: syms, days });
-    toast("Candles cached");
-    await loadCacheStatus();
+    const universe = $("btUniverse").value;
+    const syms = $("btSymbols").value.split(",").map((s) => s.trim()).filter(Boolean);
+    const days = parseInt($("btDays").value || "21", 10);
+    const res = await api("cache/start", "POST", { universe, symbols: syms, days });
+    startPollingJob(res.job_id, async () => { await loadCacheStatus(); });
   } catch (e) {
-    $("cacheStatus").textContent = `Download failed: ${e.message}`;
+    toast(`Download failed: ${e.message}`);
   }
 });
 
 $("btRunBtn").addEventListener("click", async () => {
-  $("btAudit").textContent = "Running causal walk-forward + 2× stress + causality mutation audit…";
   try {
+    const universe = $("btUniverse").value;
     const syms = $("btSymbols").value.split(",").map((s) => s.trim()).filter(Boolean);
     const days = parseInt($("btDays").value || "21", 10);
     const demo = $("btDemo").checked;
-    const d = await api("backtest/run", "POST", { symbols: syms, days, demo });
-    const ok = d.causality_audit && d.causality_audit.passed;
-    $("btAudit").innerHTML = `Causality Audit: <span class="${ok ? "pos" : "neg"}">${ok ? "PASS" : "FAIL"}</span> (${d.causality_audit.checked_signals} signals) · Corrupt dropped: ${d.dropped_corrupt_candles}`;
-    $("btBody").innerHTML = (d.strategies || []).map((r) => `
-      <tr>
-        <td><b>${esc(r.label)}</b></td>
-        <td>${r.oos_trades}</td>
-        <td>${num(r.oos_win_rate_pct, 0)}%</td>
-        <td>${signed(r.oos_expectancy_r, "R")}</td>
-        <td>${r.oos_profit_factor === null ? "–" : num(r.oos_profit_factor)}</td>
-        <td>${r.stress_2x_pf === null ? "–" : num(r.stress_2x_pf)}</td>
-        <td>${signed(r.oos_net_pnl)}</td>
-        <td>${num(r.mc_dd_95_pct, 1)}%</td>
-        <td class="${r.survived_2x_stress ? "pos" : "neg"}">${r.survived_2x_stress ? "PASS" : "FAIL"}</td>
-      </tr>`).join("") || `<tr><td colspan="9" class="muted">No OOS trades generated.</td></tr>`;
+    const auto_download = $("btAutoDl").checked;
+    const res = await api("backtest/start", "POST", { universe, symbols: syms, days, demo, auto_download });
+    startPollingJob(res.job_id, async (report) => {
+      renderBacktestReport(report);
+      await loadCacheStatus();
+    });
   } catch (e) {
-    $("btAudit").textContent = `Backtest failed: ${e.message}`;
+    toast(`Backtest failed: ${e.message}`);
   }
 });
+
+async function loadLastBacktest() {
+  try {
+    const d = await api("backtest/last");
+    if (d && d.ok && d.report) renderBacktestReport(d.report);
+  } catch (_) {}
+}
 
 // ---------------------------------------------------------------- universe & events
 function renderUniverse(u) {
