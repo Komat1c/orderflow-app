@@ -344,6 +344,20 @@ def write_report(
         "breakeven after target 1.",
         "- Portfolio rules applied afterwards in signal order (see above).",
         f"- Candidates per symbol: {', '.join(f'{k}: {n}' for k, n in per_symbol.items())}.",
+        *(
+            [
+                "- Prints replayed (incl. warm-up): "
+                + ", ".join(f"{k}: {c.get('prints', 0):,}" for k, c in (coverage or {}).items())
+                + "."
+                + (
+                    f" Days without data: {missing}."
+                    if (missing := sum(c.get("missing_days", 0) for c in (coverage or {}).values()))
+                    else ""
+                )
+            ]
+            if coverage and any("prints" in c for c in coverage.values())
+            else []
+        ),
         "- Files: `trades.csv` (configured), `candidates.csv` (every simulated setup), "
         "`summary.json`.",
         "",

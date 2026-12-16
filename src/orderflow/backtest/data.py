@@ -89,6 +89,7 @@ def stream_trades(
     keep_raw: bool = False,
     timeout_s: float = 300.0,
     source: str = BINANCE,
+    missing: list[date] | None = None,
 ) -> Iterator[Trade]:
     """Trades for ``first..last`` one day at a time, using little disk.
 
@@ -106,6 +107,8 @@ def stream_trades(
                 raw = day_file(data_dir, sym, d, source)
                 if not raw.exists() and not (client and fetch_day(client, base_url, raw, sym)):
                     log.warning("%s %s: no data, day skipped", sym, d)
+                    if missing is not None:
+                        missing.append(d)
                     continue
                 cache.parent.mkdir(parents=True, exist_ok=True)
                 tmp = cache.with_suffix(".part")

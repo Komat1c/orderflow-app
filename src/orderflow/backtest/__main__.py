@@ -22,7 +22,7 @@ import itertools
 import json
 import logging
 import pickle
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
@@ -175,6 +175,7 @@ def _run_symbol(job: Job) -> Part:
     inst = job.inst
     evaluate_from = cal.session(first).start
     until = cal.session(last).end if job.exit_days else None
+    missing: list[date] = []
     if job.demo:
         trades = demo_trades(inst, cal, first, last)
     else:
@@ -192,6 +193,7 @@ def _run_symbol(job: Job) -> Part:
             job.download,
             keep_raw=not job.download,
             source=job.source,
+            missing=missing,
         )
     if inst.tick_size == INFER_TICK:
         inst, trades = infer_tick(iter(trades), inst)
@@ -221,11 +223,27 @@ def _run_symbol(job: Job) -> Part:
         log.info("%s: recordings for %d iceberg / %d GEX days", inst.symbol,
                  cov["iceberg_days"], cov["gex_days"])  # fmt: skip
     stats: Stats = {}
+    counted = _Counted(trades)
     out = simulate_strategies(
-        strategies, inst, trades, evaluate_from, mirror=mirror, recordings=recordings,
+        strategies, inst, counted, evaluate_from, mirror=mirror, recordings=recordings,
         evaluate_until=until, stats=stats,
     )  # fmt: skip
+    cov["prints"] = counted.n
+    cov["missing_days"] = sum(first <= d <= last for d in missing)
     return Part(inst.symbol, job.first, job.last, inst, out, cov, stats)
+
+
+class _Counted:
+    """Counts the prints a replay consumed (shown in the report: proof the data loaded)."""
+
+    def __init__(self, it: Iterable[Trade]) -> None:
+        self._it = iter(it)
+        self.n = 0
+
+    def __iter__(self) -> Iterator[Trade]:
+        for t in self._it:
+            self.n += 1
+            yield t
 
 
 def chunk_jobs(base: Job, first: date, last: date, chunk_days: int, exit_days: int) -> list[Job]:
