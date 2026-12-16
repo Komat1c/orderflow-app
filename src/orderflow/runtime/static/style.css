@@ -5,10 +5,20 @@
   --radius: 12px; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 @media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0d1016; --card: #161b24; --fg: #f1f5f9; --muted: #94a3b8; --line: #262e3d;
-    --accent: #38bdf8; --accent-soft: #0c2c42; --good: #22c55e; --bad: #f87171; --warn: #f59e0b;
+  :root:not([data-theme="light"]) {
+  --bg: #0d1016; --card: #161b24; --fg: #f1f5f9; --muted: #94a3b8; --line: #262e3d;
+  --accent: #38bdf8; --accent-soft: #0c2c42; --good: #22c55e; --bad: #f87171; --warn: #f59e0b;
   }
+}
+:root[data-theme="dark"] {
+  --bg: #0d1016; --card: #161b24; --fg: #f1f5f9; --muted: #94a3b8; --line: #262e3d;
+  --accent: #38bdf8; --accent-soft: #0c2c42; --good: #22c55e; --bad: #f87171; --warn: #f59e0b;
+  color-scheme: dark;
+}
+:root[data-theme="light"] {
+  --bg: #f4f6f9; --card: #ffffff; --fg: #111827; --muted: #64748b; --line: #e2e8f0;
+  --accent: #2563eb; --accent-soft: #dbeafe; --good: #16a34a; --bad: #dc2626; --warn: #d97706;
+  color-scheme: light;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--fg); -webkit-tap-highlight-color: transparent; }
@@ -120,3 +130,5 @@ dialog li { margin: 2px 0; font-size: 12.5px; }
   background: var(--fg); color: var(--bg); padding: 9px 14px; border-radius: 10px;
   font-size: 13px; max-width: 90vw; box-shadow: 0 6px 20px rgba(0, 0, 0, .25);
 }
+
+:root[data-theme="light"] button.primary { color: #ffffff; }

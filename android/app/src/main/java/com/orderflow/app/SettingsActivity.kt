@@ -3,11 +3,14 @@ package com.orderflow.app
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.widget.ArrayAdapter
@@ -24,9 +27,9 @@ import android.widget.TextView
 import android.widget.Toast
 
 /**
- * Keys, alerts, multi-strategy selection and mode. Saving restarts the engine in-process
- * so it picks up the changes. Live trading and leaving testnet/demo for real funds both
- * require explicit typed confirmation.
+ * Keys, theme, alerts, multi-strategy selection and mode. Saving restarts the engine
+ * in-process so it picks up the changes. Live trading and leaving testnet/demo for real
+ * funds both require explicit typed confirmation.
  */
 class SettingsActivity : Activity() {
     private lateinit var key: EditText
@@ -41,6 +44,9 @@ class SettingsActivity : Activity() {
     private lateinit var demo: Switch
     private lateinit var bybit: RadioButton
     private lateinit var binance: RadioButton
+    private lateinit var themeDark: RadioButton
+    private lateinit var themeSystem: RadioButton
+    private lateinit var themeLight: RadioButton
     private lateinit var scanAll: Switch
     private lateinit var strategy: Spinner
     private lateinit var multiLive: Switch
@@ -50,31 +56,104 @@ class SettingsActivity : Activity() {
     private lateinit var bybitKey: EditText
     private lateinit var bybitSecret: EditText
 
+    private var darkMode: Boolean = true
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 32, 40, 64) }
+        darkMode = Prefs.isDarkTheme(this)
+
+        val bg = if (darkMode) Color.parseColor("#0D1016") else Color.parseColor("#F4F6F9")
+        val cardBg = if (darkMode) Color.parseColor("#161B24") else Color.WHITE
+        val fg = if (darkMode) Color.parseColor("#F1F5F9") else Color.parseColor("#111827")
+        val muted = if (darkMode) Color.parseColor("#94A3B8") else Color.parseColor("#64748B")
+        val accent = if (darkMode) Color.parseColor("#38BDF8") else Color.parseColor("#2563EB")
+        val accentFg = if (darkMode) Color.parseColor("#0B1120") else Color.WHITE
+        val line = if (darkMode) Color.parseColor("#262E3D") else Color.parseColor("#CBD5E1")
+        val tint = ColorStateList.valueOf(accent)
+
+        fun roundedBg(fill: Int, stroke: Int = line): GradientDrawable = GradientDrawable().apply {
+            setColor(fill)
+            cornerRadius = 22f
+            setStroke(2, stroke)
+        }
+
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(40, 28, 40, 64)
+        }
 
         fun label(text: String, small: Boolean = false) = col.addView(TextView(this).apply {
             this.text = text
-            textSize = if (small) 13f else 16f
-            setPadding(0, if (small) 4 else 28, 0, 4)
+            textSize = if (small) 13f else 15.5f
+            setTextColor(if (small) muted else fg)
+            if (!small) setTypeface(null, android.graphics.Typeface.BOLD)
+            setPadding(0, if (small) 4 else 28, 0, 6)
         })
+
         fun field(hint: String, value: String, secretField: Boolean = false) = EditText(this).apply {
             this.hint = hint
             setText(value)
+            setTextColor(fg)
+            setHintTextColor(muted)
+            background = roundedBg(cardBg)
+            setPadding(28, 22, 28, 22)
             isSingleLine = true
             inputType = if (secretField) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
                         else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = 14 }
+            col.addView(this, lp)
+        }
+
+        fun switch(text: String, on: Boolean) = Switch(this).apply {
+            this.text = text
+            isChecked = on
+            textSize = 15f
+            setTextColor(fg)
+            setPadding(0, 14, 0, 14)
             col.addView(this)
         }
-        fun switch(text: String, on: Boolean) = Switch(this).apply {
-            this.text = text; isChecked = on; textSize = 15f; setPadding(0, 16, 0, 16); col.addView(this)
+
+        fun styledBtn(text: String, primary: Boolean = false): Button = Button(this).apply {
+            this.text = text
+            isAllCaps = false
+            setTextColor(if (primary) accentFg else fg)
+            background = roundedBg(if (primary) accent else cardBg, if (primary) accent else line)
+            setPadding(32, 18, 32, 18)
         }
+
+        fun radio(text: String): RadioButton = RadioButton(this).apply {
+            this.text = text
+            id = View.generateViewId()
+            setTextColor(fg)
+            buttonTintList = tint
+            setPadding(8, 8, 24, 8)
+        }
+
+        label("Appearance")
+        val themeGroup = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        themeDark = radio("Dark")
+        themeSystem = radio("System")
+        themeLight = radio("Light")
+        themeGroup.addView(themeDark)
+        themeGroup.addView(themeSystem)
+        themeGroup.addView(themeLight)
+        themeGroup.check(
+            when (Prefs.theme(this)) {
+                Prefs.THEME_LIGHT -> themeLight.id
+                Prefs.THEME_SYSTEM -> themeSystem.id
+                else -> themeDark.id
+            }
+        )
+        col.addView(themeGroup)
+        label("Applies to the dashboard, Settings screen, and Android system bars.", small = true)
 
         label("Exchange (market data and orders)")
         val group = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
-        binance = RadioButton(this).apply { text = "Binance"; id = View.generateViewId() }
-        bybit = RadioButton(this).apply { text = "Bybit"; id = View.generateViewId() }
+        binance = radio("Binance")
+        bybit = radio("Bybit")
         group.addView(binance)
         group.addView(bybit)
         group.check(if (Prefs.isBybit(this)) bybit.id else binance.id)
@@ -85,30 +164,54 @@ class SettingsActivity : Activity() {
         strategyNames = Prefs.strategies(this).let { all ->
             if (Prefs.strategy(this) in all) all else all + Prefs.strategy(this)
         }
+        val labels = strategyNames.map { Prefs.strategyLabel(it) }
+        val spinnerAdapter = object : ArrayAdapter<String>(
+            this, android.R.layout.simple_spinner_dropdown_item, labels
+        ) {
+            override fun getView(pos: Int, cv: View?, parent: ViewGroup): View {
+                val v = super.getView(pos, cv, parent) as TextView
+                v.setTextColor(fg)
+                return v
+            }
+            override fun getDropDownView(pos: Int, cv: View?, parent: ViewGroup): View {
+                val v = super.getDropDownView(pos, cv, parent) as TextView
+                v.setTextColor(fg)
+                v.setBackgroundColor(cardBg)
+                return v
+            }
+        }
         strategy = Spinner(this).apply {
-            adapter = ArrayAdapter(
-                this@SettingsActivity, android.R.layout.simple_spinner_dropdown_item,
-                strategyNames.map { Prefs.strategyLabel(it) },
-            )
+            adapter = spinnerAdapter
+            background = roundedBg(cardBg)
+            setPadding(20, 12, 20, 12)
             setSelection(strategyNames.indexOf(Prefs.strategy(this@SettingsActivity)).coerceAtLeast(0))
             col.addView(this)
         }
 
         label("Active strategies (run simultaneously)")
-        label("Check every strategy to run at the same time. Each strategy tracks its own " +
-              "independent live stats so you can compare them side-by-side.", small = true)
+        label(
+            "Check every strategy to run at the same time. Each strategy tracks its own " +
+            "independent live stats so you can compare them side-by-side.",
+            small = true,
+        )
         val quickRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 8, 0, 8) }
-        quickRow.addView(Button(this).apply {
-            text = "Select all"
-            setOnClickListener { strategyBoxes.values.forEach { it.isChecked = true } }
-        })
-        quickRow.addView(Button(this).apply {
-            text = "Lead only"
-            setOnClickListener {
-                val lead = strategyNames[strategy.selectedItemPosition.coerceIn(0, strategyNames.lastIndex)]
-                strategyBoxes.forEach { (name, box) -> box.isChecked = (name == lead) }
-            }
-        })
+        quickRow.addView(
+            styledBtn("Select all").apply {
+                setOnClickListener { strategyBoxes.values.forEach { it.isChecked = true } }
+            },
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { rightMargin = 16 },
+        )
+        quickRow.addView(
+            styledBtn("Lead only").apply {
+                setOnClickListener {
+                    val lead = strategyNames[strategy.selectedItemPosition.coerceIn(0, strategyNames.lastIndex)]
+                    strategyBoxes.forEach { (name, box) -> box.isChecked = (name == lead) }
+                }
+            },
+        )
         col.addView(quickRow)
 
         val activeSet = Prefs.activeStrategies(this).toSet()
@@ -118,7 +221,9 @@ class SettingsActivity : Activity() {
                 text = Prefs.strategyLabel(name)
                 isChecked = name in activeSet
                 textSize = 15f
-                setPadding(0, 10, 0, 10)
+                setTextColor(fg)
+                buttonTintList = tint
+                setPadding(8, 10, 8, 10)
             }
             strategyBoxes[name] = cb
             col.addView(cb)
@@ -132,9 +237,12 @@ class SettingsActivity : Activity() {
             "Fast start from cached candles (skip 60m live wait)",
             Prefs.isFastStart(this),
         )
-        label("Symbol-locked mode lets every checked strategy place live/demo orders while " +
-              "preventing two strategies from colliding on the same coin. Turn off to trade " +
-              "only the Lead strategy live while others shadow-trade.", small = true)
+        label(
+            "Symbol-locked mode lets every checked strategy place live/demo orders while " +
+            "preventing two strategies from colliding on the same coin. Turn off to trade " +
+            "only the Lead strategy live while others shadow-trade.",
+            small = true,
+        )
 
         label("Trading mode")
         demo = switch("Demo data (offline, synthetic market)", Prefs.flag(this, "demo", false))
@@ -142,14 +250,20 @@ class SettingsActivity : Activity() {
         testnet = switch("Use the exchange TESTNET for live orders", Prefs.isTestnet(this))
         bybitDemo = switch("Bybit Demo Trading (api-demo.bybit.com)", Prefs.isBybitDemo(this))
         approval = switch("Ask me before every trade", Prefs.flag(this, "approval", false))
-        label("Paper mode uses live prices and simulated fills. Live mode places real orders " +
-              "(on Demo/Testnet unless you turn both off).", small = true)
+        label(
+            "Paper mode uses live prices and simulated fills. Live mode places real orders " +
+            "(on Demo/Testnet unless you turn both off).",
+            small = true,
+        )
 
         label("Binance API (futures, one-way mode)")
         key = field("API key", Prefs.get(this, "binance_key"))
         secret = field("API secret", Prefs.get(this, "binance_secret"), secretField = true)
-        label("Only needed for live mode. Enable futures trading on the key, never withdrawals, " +
-              "and restrict it to your IP if you can.", small = true)
+        label(
+            "Only needed for live mode. Enable futures trading on the key, never withdrawals, " +
+            "and restrict it to your IP if you can.",
+            small = true,
+        )
 
         label("Bybit API (USDT perpetuals, one-way mode)")
         bybitKey = field("API key", Prefs.get(this, "bybit_key"))
@@ -163,20 +277,27 @@ class SettingsActivity : Activity() {
         label("Pinned symbols (always analysed live)")
         symbols = field("BTCUSDT,ETHUSDT,SOLUSDT", Prefs.get(this, "symbols", "BTCUSDT,ETHUSDT,SOLUSDT"))
 
-        col.addView(Button(this).apply {
-            text = "Save and restart bot"
+        val saveBtn = styledBtn("Save and restart bot", primary = true).apply {
             setOnClickListener { save() }
-        })
+        }
+        col.addView(
+            saveBtn,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = 20 },
+        )
         col.addView(TextView(this).apply {
             text = "Version ${packageManager.getPackageInfo(packageName, 0).versionName}"
             textSize = 12f
+            setTextColor(muted)
             setPadding(0, 24, 0, 0)
             visibility = View.VISIBLE
         })
 
         // Android 15 draws edge-to-edge: pad by system bars, cutout and IME so controls never clip.
         val scroll = ScrollView(this).apply {
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(bg)
             clipToPadding = false
             addView(col)
             setOnApplyWindowInsetsListener { v, insets ->
@@ -200,20 +321,26 @@ class SettingsActivity : Activity() {
             }
         }
         setContentView(scroll)
-        styleSystemBars()
+        styleSystemBars(bg)
     }
 
-    private fun styleSystemBars() {
+    private fun styleSystemBars(bg: Int) {
         @Suppress("DEPRECATION")
         if (Build.VERSION.SDK_INT < 35) {
-            window.statusBarColor = Color.WHITE
-            window.navigationBarColor = Color.WHITE
+            window.statusBarColor = bg
+            window.navigationBarColor = bg
         }
         if (Build.VERSION.SDK_INT >= 30) {
             val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
                 WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-            window.insetsController?.setSystemBarsAppearance(light, light)
+            window.insetsController?.setSystemBarsAppearance(if (darkMode) 0 else light, light)
         }
+    }
+
+    private fun selectedTheme(): String = when {
+        themeLight.isChecked -> Prefs.THEME_LIGHT
+        themeSystem.isChecked -> Prefs.THEME_SYSTEM
+        else -> Prefs.THEME_DARK
     }
 
     private fun save() {
@@ -238,7 +365,9 @@ class SettingsActivity : Activity() {
                 else -> "your REAL $name account"
             }
             val title = if (!isSimulated) "Enable REAL-MONEY live trading?" else "Enable live trading?"
-            AlertDialog.Builder(this)
+            val dialogTheme = if (darkMode) android.R.style.Theme_DeviceDefault_Dialog_Alert
+                              else android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
+            AlertDialog.Builder(this, dialogTheme)
                 .setTitle(title)
                 .setMessage("The bot will place orders on $where by itself. Type LIVE to confirm.")
                 .setView(confirm)
@@ -258,6 +387,7 @@ class SettingsActivity : Activity() {
         val checked = strategyBoxes.filterValues { it.isChecked }.keys.toList()
         val active = if (checked.isEmpty()) listOf(lead) else checked
         Prefs.save(this, mapOf(
+            "theme" to selectedTheme(),
             "mode" to if (liveMode) "live" else "paper",
             "testnet" to testnet.isChecked,
             "bybit_demo" to bybitDemo.isChecked,

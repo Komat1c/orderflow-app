@@ -251,6 +251,7 @@ function renderOtherPnl(d) {
 }
 
 function drawCurve(pnl) {
+  lastCurvePnl = pnl || [];
   const c = $("curve");
   if (!c) return;
   const dpr = window.devicePixelRatio || 1, w = Math.max(c.clientWidth || 300, 200), h = 160;
@@ -475,3 +476,31 @@ refreshSlow();
 loadCacheStatus();
 setInterval(refreshFast, 3500);
 setInterval(refreshSlow, 15000);
+
+
+// ---------------------------------------------------------------- theme (dark / system / light)
+let lastCurvePnl = [];
+function applyTheme(mode, persist = true) {
+  const clean = mode === "light" || mode === "system" ? mode : "dark";
+  document.documentElement.dataset.theme = clean;
+  document.querySelectorAll("[data-theme-opt]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.themeOpt === clean);
+  });
+  if (persist) {
+    try { if (window.OrderflowApp && window.OrderflowApp.setTheme) window.OrderflowApp.setTheme(clean); } catch (_) {}
+  }
+  if (lastCurvePnl.length) drawCurve(lastCurvePnl);
+}
+document.querySelectorAll("[data-theme-opt]").forEach((b) =>
+  b.addEventListener("click", () => {
+    applyTheme(b.dataset.themeOpt, true);
+    toast(`Theme: ${b.dataset.themeOpt}`);
+  })
+);
+{
+  const qTheme = new URLSearchParams(location.search).get("theme");
+  const initialTheme = (window.OrderflowApp && window.OrderflowApp.getTheme)
+    ? window.OrderflowApp.getTheme()
+    : (qTheme || document.documentElement.dataset.theme || "dark");
+  applyTheme(initialTheme, false);
+}

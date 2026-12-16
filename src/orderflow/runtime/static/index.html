@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <title>Orderflow Multi-Strategy</title>
+<script>(function(){try{var q=new URLSearchParams(location.search).get("theme");var t=(window.OrderflowApp&&window.OrderflowApp.getTheme)?window.OrderflowApp.getTheme():(q||"dark");if(t==="light"||t==="system"||t==="dark")document.documentElement.dataset.theme=t;}catch(e){document.documentElement.dataset.theme="dark";}})();</script>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -128,6 +129,19 @@
   <!-- 5. CONTROL -->
   <section id="tab-control" class="tab">
     <h2>Control</h2>
+    <div class="card" style="margin-bottom:8px">
+      <div class="row between">
+        <div>
+          <b>Appearance</b>
+          <div class="sub">Dark, Light, or follow phone system</div>
+        </div>
+        <div class="row" style="gap:6px">
+          <button class="chip" data-theme-opt="dark">Dark</button>
+          <button class="chip" data-theme-opt="system">System</button>
+          <button class="chip" data-theme-opt="light">Light</button>
+        </div>
+      </div>
+    </div>
     <div class="card">
       <div class="row between">
         <div>

@@ -2,6 +2,7 @@ package com.orderflow.app
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.res.Configuration
 import java.io.File
 import java.security.SecureRandom
 
@@ -49,6 +50,28 @@ object Prefs {
             }
         }
         e.apply()
+    }
+
+
+    const val THEME_DARK = "dark"
+    const val THEME_LIGHT = "light"
+    const val THEME_SYSTEM = "system"
+
+    fun theme(ctx: Context): String {
+        val t = get(ctx, "theme", THEME_DARK)
+        return if (t == THEME_LIGHT || t == THEME_SYSTEM) t else THEME_DARK
+    }
+
+    fun setTheme(ctx: Context, mode: String) {
+        val clean = if (mode == THEME_LIGHT || mode == THEME_SYSTEM) mode else THEME_DARK
+        save(ctx, mapOf("theme" to clean))
+    }
+
+    fun isDarkTheme(ctx: Context): Boolean = when (theme(ctx)) {
+        THEME_LIGHT -> false
+        THEME_SYSTEM -> (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        else -> true
     }
 
     fun isLive(ctx: Context) = get(ctx, "mode", "paper") == "live"

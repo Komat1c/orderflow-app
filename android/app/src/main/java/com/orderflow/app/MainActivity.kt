@@ -6,7 +6,6 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -35,10 +34,11 @@ import java.net.URL
  *
  * Android 15 draws apps edge-to-edge, so the root view is padded by the system-bar
  * insets, otherwise the dashboard's header and tabs slide under the status bar and the
- * gesture bar. There is no action bar: Settings / Restart / Stop live in the dashboard's
- * Control tab and call [Bridge].
+ * gesture bar. Theme (dark / light / system) is persisted in [Prefs] and synced with
+ * both the native shell and the WebView dashboard via [Bridge].
  */
 class MainActivity : Activity() {
+    private lateinit var root: FrameLayout
     private lateinit var web: WebView
     private lateinit var status: TextView
     private val main = Handler(Looper.getMainLooper())
@@ -46,8 +46,7 @@ class MainActivity : Activity() {
     @Volatile private var loadedInstance: String? = null
 
     private val dark: Boolean
-        get() = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
+        get() = Prefs.isDarkTheme(this)
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -55,12 +54,11 @@ class MainActivity : Activity() {
         web = WebView(this).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = false
-            settings.textZoom = 100 // layout is designed for 100%; the system font scale broke it
+            settings.textZoom = 100
             settings.setSupportZoom(false)
             setBackgroundColor(background())
-            webChromeClient = WebChromeClient() // enables confirm() dialogs
+            webChromeClient = WebChromeClient()
             webViewClient = object : WebViewClient() {
-                // Only the local dashboard may load inside the app.
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
                     request.url.host != "127.0.0.1"
             }
@@ -68,14 +66,13 @@ class MainActivity : Activity() {
             visibility = View.GONE
         }
         status = TextView(this).apply {
-            text = "Starting the engine…\n\nThe first start downloads about 3 weeks of price history. " +
-                "This can take a minute or two."
+            text = "Starting the engine…\n\nCached candles load in seconds; first start downloads history."
             gravity = Gravity.CENTER
             setPadding(48, 48, 48, 48)
             textSize = 16f
-            setTextColor(Color.GRAY)
+            setTextColor(statusTextColor())
         }
-        val root = FrameLayout(this).apply {
+        root = FrameLayout(this).apply {
             setBackgroundColor(background())
             addView(web)
             addView(status)
@@ -85,14 +82,16 @@ class MainActivity : Activity() {
                     v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
                 } else {
                     @Suppress("DEPRECATION")
-                    v.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop,
-                        insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+                    v.setPadding(
+                        insets.systemWindowInsetLeft, insets.systemWindowInsetTop,
+                        insets.systemWindowInsetRight, insets.systemWindowInsetBottom,
+                    )
                 }
                 insets
             }
         }
         setContentView(root)
-        styleSystemBars()
+        applyNativeTheme()
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -103,21 +102,37 @@ class MainActivity : Activity() {
         waitForEngine(requireNewInstance = false)
     }
 
+    override fun onResume() {
+        super.onResume()
+        applyNativeTheme()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        applyNativeTheme()
         if (intent.getBooleanExtra(EXTRA_RESTARTING, false)) {
             showRestarting()
             waitForEngine(requireNewInstance = true)
         }
     }
 
-    private fun background(): Int = if (dark) Color.parseColor("#181B21") else Color.WHITE
+    private fun background(): Int = if (dark) Color.parseColor("#0D1016") else Color.parseColor("#F4F6F9")
+    private fun statusTextColor(): Int = if (dark) Color.parseColor("#94A3B8") else Color.parseColor("#475569")
+
+    private fun applyNativeTheme() {
+        val bg = background()
+        if (::root.isInitialized) root.setBackgroundColor(bg)
+        if (::web.isInitialized) web.setBackgroundColor(bg)
+        if (::status.isInitialized) status.setTextColor(statusTextColor())
+        styleSystemBars()
+    }
 
     private fun styleSystemBars() {
+        val barColor = if (dark) Color.parseColor("#161B24") else Color.WHITE
         @Suppress("DEPRECATION")
         if (Build.VERSION.SDK_INT < 35) {
-            window.statusBarColor = background()
-            window.navigationBarColor = background()
+            window.statusBarColor = barColor
+            window.navigationBarColor = barColor
         }
         if (Build.VERSION.SDK_INT >= 30) {
             val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
@@ -154,6 +169,15 @@ class MainActivity : Activity() {
         }.let { }
 
         @JavascriptInterface
+        fun getTheme(): String = Prefs.theme(this@MainActivity)
+
+        @JavascriptInterface
+        fun setTheme(mode: String) = main.post {
+            Prefs.setTheme(this@MainActivity, mode)
+            applyNativeTheme()
+        }.let { }
+
+        @JavascriptInterface
         fun version(): String = packageManager.getPackageInfo(packageName, 0).versionName ?: ""
     }
 
@@ -161,13 +185,21 @@ class MainActivity : Activity() {
         val pm = getSystemService(PowerManager::class.java)
         if (pm.isIgnoringBatteryOptimizations(packageName) || Prefs.flag(this, "asked_battery", false)) return
         Prefs.save(this, mapOf("asked_battery" to true))
-        AlertDialog.Builder(this)
+        val dialogTheme = if (dark) android.R.style.Theme_DeviceDefault_Dialog_Alert
+                          else android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
+        AlertDialog.Builder(this, dialogTheme)
             .setTitle("Keep the bot running")
-            .setMessage("Allow Orderflow to ignore battery optimisation, otherwise Android may pause " +
-                "it when the screen is off and it will miss market data.")
+            .setMessage(
+                "Allow Orderflow to ignore battery optimisation, otherwise Android may pause " +
+                "it when the screen is off and it will miss market data."
+            )
             .setPositiveButton("Allow") { _, _ ->
-                startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                    Uri.parse("package:$packageName")))
+                startActivity(
+                    Intent(
+                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:$packageName"),
+                    )
+                )
             }
             .setNegativeButton("Not now", null)
             .show()
@@ -183,9 +215,13 @@ class MainActivity : Activity() {
                     loadedInstance = instance
                     main.post {
                         if (pollSeq != mySeq) return@post
+                        applyNativeTheme()
                         status.visibility = View.GONE
                         web.visibility = View.VISIBLE
-                        web.loadUrl("http://127.0.0.1:${Prefs.API_PORT}/?v=$instance#token=${Prefs.token(this)}")
+                        val themeMode = Prefs.theme(this)
+                        web.loadUrl(
+                            "http://127.0.0.1:${Prefs.API_PORT}/?v=$instance&theme=$themeMode#token=${Prefs.token(this)}"
+                        )
                     }
                     break
                 }
@@ -217,7 +253,7 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (web.canGoBack()) web.goBack() else moveTaskToBack(true) // keep running
+        if (web.canGoBack()) web.goBack() else moveTaskToBack(true)
     }
 
     override fun onDestroy() {
