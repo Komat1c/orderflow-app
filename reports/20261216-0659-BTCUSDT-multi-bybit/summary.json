@@ -1,0 +1,64 @@
+{
+  "symbols": [
+    "BTCUSDT"
+  ],
+  "first": "2024-01-10",
+  "last": "2024-01-12",
+  "source": "bybit",
+  "strategies": [
+    {
+      "name": "deep_sweep",
+      "verdict": "NOT ENOUGH EVIDENCE",
+      "oos_trades": 0,
+      "expectancy_r": null,
+      "ci95": null,
+      "ci_corrected": null,
+      "edge_after_correction": false
+    },
+    {
+      "name": "deep_sweep_limit",
+      "verdict": "NOT ENOUGH EVIDENCE",
+      "oos_trades": 0,
+      "expectancy_r": null,
+      "ci95": null,
+      "ci_corrected": null,
+      "edge_after_correction": false
+    },
+    {
+      "name": "confirmed_turn",
+      "verdict": "NOT ENOUGH EVIDENCE",
+      "oos_trades": 0,
+      "expectancy_r": null,
+      "ci95": null,
+      "ci_corrected": null,
+      "edge_after_correction": false
+    },
+    {
+      "name": "trend_days",
+      "verdict": "NOT ENOUGH EVIDENCE",
+      "oos_trades": 0,
+      "expectancy_r": null,
+      "ci95": null,
+      "ci_corrected": null,
+      "edge_after_correction": false
+    }
+  ],
+  "account": {
+    "stats": {
+      "Trades": 0,
+      "Win rate": "0%",
+      "Avg win (R)": "0.00",
+      "Avg loss (R)": "0.00",
+      "Expectancy (R)": "0.000",
+      "Profit factor": "n/a",
+      "Net P&L": "+0.00",
+      "Return": "+0.0%",
+      "Max drawdown": "0.0%",
+      "Sharpe": "n/a",
+      "Sortino": "n/a",
+      "Avg hold (h)": "0.0"
+    },
+    "skipped": {}
+  },
+  "headline": "None of the 4 strategies shows an edge after correcting for 4 tests."
+}
