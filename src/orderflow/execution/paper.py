@@ -12,6 +12,10 @@ Fill model (deliberately conservative)
 * ``partial_fill_ratio`` < 1 fills that share of the remaining quantity per trade (at
   least one lot), to exercise partial-fill handling.
 * Orders below one lot or the minimum notional are rejected, as the exchange would.
+
+State (balance, positions, resting orders) lives in memory; :meth:`snapshot` and
+:meth:`restore` let the owner persist it, so an app restart does not wipe a simulated
+account (``changes`` counts mutations, to know when to save).
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
+from typing import Any
 
 from orderflow.core.config import PaperSettings
 from orderflow.core.models import ZERO, Instrument, Side, Trade
@@ -30,6 +35,7 @@ from orderflow.execution.models import (
     ClosedPosition,
     OrderKind,
     OrderRequest,
+    OrderRole,
     OrderStatus,
     OrderUpdate,
 )
@@ -63,6 +69,64 @@ class PaperBroker(Broker):
         self._last: dict[str, Decimal] = {}
         # test hook: return a reason to reject an order (simulates exchange rejections)
         self.reject_if: Callable[[OrderRequest], str | None] | None = None
+        self.changes = 0  # bumped on every state change (orders, fills, positions)
+
+    # ---- persistence -------------------------------------------------------------------
+
+    def snapshot(self) -> dict[str, Any]:
+        """JSON-able state: balance, open positions, resting orders, last prices."""
+        return {
+            "balance": str(self.balance),
+            "positions": {s: [str(p.qty), str(p.entry)] for s, p in self._pos.items() if p.qty},
+            "orders": [
+                {
+                    "client_id": o.req.client_id,
+                    "trade_id": o.req.trade_id,
+                    "symbol": o.req.symbol,
+                    "side": o.req.side.value,
+                    "kind": o.req.kind.value,
+                    "role": o.req.role.value,
+                    "qty": str(o.req.qty),
+                    "price": None if o.req.price is None else str(o.req.price),
+                    "trigger": None if o.req.trigger is None else str(o.req.trigger),
+                    "reduce_only": o.req.reduce_only,
+                    "post_only": o.req.post_only,
+                    "filled": str(o.filled),
+                    "notional": str(o.notional),
+                    "triggered": o.triggered,
+                }
+                for o in self._orders.values()
+            ],
+            "last": {s: str(px) for s, px in self._last.items()},
+        }
+
+    def restore(self, snap: dict[str, Any]) -> None:
+        self.balance = Decimal(snap["balance"])
+        self._pos = {s: _Pos(Decimal(q), Decimal(e)) for s, (q, e) in snap["positions"].items()}
+        self._orders = {}
+        for o in snap.get("orders", []):
+            req = OrderRequest(
+                o["client_id"], o["trade_id"], o["symbol"], Side(o["side"]), OrderKind(o["kind"]),
+                OrderRole(o["role"]), Decimal(o["qty"]),
+                None if o["price"] is None else Decimal(o["price"]),
+                None if o["trigger"] is None else Decimal(o["trigger"]),
+                bool(o["reduce_only"]), bool(o["post_only"]),
+            )  # fmt: skip
+            self._orders[req.client_id] = _Live(
+                req, Decimal(o["filled"]), Decimal(o["notional"]), bool(o["triggered"])
+            )
+        self._last = {s: Decimal(px) for s, px in snap.get("last", {}).items()}
+
+    def restore_from_trades(self, trades: list[Any], balance: Decimal) -> None:
+        """Rebuild positions and resting orders from the engine's active trades (for state
+        saved before snapshots existed)."""
+        self.balance = balance
+        for t in trades:
+            if t.open_qty and t.avg_entry is not None:
+                p = self._pos.setdefault(t.symbol, _Pos())
+                self._apply(p, t.open_qty, t.avg_entry)
+            for st in t.open_orders():
+                self._orders[st.request.client_id] = _Live(st.request, st.cum_filled)
 
     # ---- broker interface ------------------------------------------------------------
 
@@ -82,12 +146,14 @@ class PaperBroker(Broker):
             )
             return
         self._orders[req.client_id] = _Live(req)
+        self.changes += 1
         await self._emit(OrderUpdate(req.client_id, req.symbol, OrderStatus.NEW))
 
     async def cancel(self, req: OrderRequest) -> None:
         live = self._orders.pop(req.client_id, None)
         if live is None:
             return
+        self.changes += 1
         await self._emit(
             OrderUpdate(req.client_id, req.symbol, OrderStatus.CANCELED, cum_filled=live.filled)
         )
@@ -178,6 +244,7 @@ class PaperBroker(Broker):
         if r.reduce_only:
             if pos.qty == 0 or (pos.qty > 0) == (signed > 0):
                 self._orders.pop(r.client_id, None)
+                self.changes += 1
                 await self._emit(
                     OrderUpdate(
                         r.client_id,
@@ -193,6 +260,7 @@ class PaperBroker(Broker):
                 qty = abs(signed)
         rate = self._cfg.maker_fee_rate if maker else self._cfg.taker_fee_rate
         fee = qty * price * Decimal(str(rate))
+        self.changes += 1
         self._apply(pos, signed, price)
         self.balance -= fee
         live.filled += qty

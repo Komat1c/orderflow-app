@@ -12,6 +12,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 import math
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -263,6 +264,66 @@ class StrategyRunner:
     signals_accepted: int = 0
     signals_rejected: int = 0
     last_prices: dict[str, Decimal] = field(default_factory=dict)
+    # why accepted signals did not become trades (persisted with the counters)
+    skips: dict[str, int] = field(default_factory=dict)
+    errors: int = 0
+    saved_changes: int = -1
+    dirty: bool = False
+
+
+LOST_ON_RESTART = ("closed while offline", "not found at reconciliation")
+
+
+def restore_paper(paper: PaperBroker, store: StateStore, start_equity: float) -> str:
+    """Put a paper account back as it was before the app stopped: the saved snapshot, or
+    (state from before snapshots existed) rebuilt from the engine's active trades."""
+    snap = store.get("paper_state")
+    if snap:
+        paper.restore(snap)
+        return "snapshot"
+    active = store.active_trades()
+    closed = sum(
+        (t.net_pnl for t in store.trades_since(datetime(1970, 1, 1, tzinfo=UTC))
+         if t.state is TradeState.CLOSED),
+        ZERO,
+    )  # fmt: skip
+    paper.restore_from_trades(active, Decimal(str(start_equity)) + closed)
+    return "rebuilt from trades" if active else "fresh"
+
+
+def save_paper(paper: PaperBroker, store: StateStore) -> None:
+    store.put("paper_state", paper.snapshot())
+
+
+_REASON_WORDS = (
+    ("costs at least", "order too big for the max order value"),
+    ("leverage", "would need too much leverage"),
+    ("account too small", "account too small for one order"),
+    ("below exchange minimum", "order below the exchange minimum"),
+    ("post-trade cooldown", "pause after the last trade"),
+    ("cooldown", "cooldown after a stop-out"),
+    ("daily loss limit", "daily loss limit hit"),
+    ("max open trades", "max open trades reached"),
+    ("already in a trade", "already in a trade on this coin"),
+    ("max trades per day", "max trades per day reached"),
+    ("blocked", "coin blocked"),
+    ("news blackout", "news pause"),
+    ("session filter", "Asia hours skipped"),
+    ("circuit breaker", "too many losses in a row"),
+    ("unknown instrument", "coin not available"),
+    ("no equity", "no money left in the test account"),
+)
+
+
+def short_reason(reason: str) -> str:
+    """A refusal reason in a few plain words, so counts group ("max open trades (3)
+    reached" -> "max open trades reached")."""
+    low = reason.lower()
+    for key, words in _REASON_WORDS:
+        if key in low:
+            return words
+    text = re.sub(r"[-+]?\$?\d[\d,.]*%?", "", reason.split(":")[0])
+    return re.sub(r"\s+", " ", text).strip(" .,/()") or reason[:40]
 
 
 class StrategyArena:
@@ -347,6 +408,7 @@ class StrategyArena:
             s.execution.paper,
             Decimal(str(self.start_equity)),
         )
+        how = restore_paper(paper, store, self.start_equity)  # before reconciliation
         engine = ExecutionEngine(
             s,
             paper,
@@ -358,6 +420,7 @@ class StrategyArena:
             on_event=None,
         )
         await engine.start()
+        counts = store.get("arena_counts") or {}
         self.runners[name] = StrategyRunner(
             name=name,
             settings=s,
@@ -366,10 +429,32 @@ class StrategyArena:
             engine=engine,
             start_equity=self.start_equity,
             enabled=enabled,
+            signals_accepted=int(counts.get("accepted", 0)),
+            signals_rejected=int(counts.get("rejected", 0)),
+            skips=dict(counts.get("skips", {})),
+            errors=int(counts.get("errors", 0)),
+            saved_changes=paper.changes,
         )
-        log.info("arena: registered strategy %s (enabled=%s)", name, enabled)
+        log.info("arena: registered strategy %s (enabled=%s, account %s)", name, enabled, how)
+
+    def save(self, force: bool = False) -> None:
+        """Persist each runner's paper account and counters when they changed."""
+        for r in self.runners.values():
+            try:
+                if force or r.paper.changes != r.saved_changes:
+                    save_paper(r.paper, r.store)
+                    r.saved_changes = r.paper.changes
+                if force or r.dirty:
+                    r.store.put("arena_counts", {
+                        "accepted": r.signals_accepted, "rejected": r.signals_rejected,
+                        "skips": r.skips, "errors": r.errors,
+                    })  # fmt: skip
+                    r.dirty = False
+            except Exception as exc:  # noqa: BLE001 - never lose the loop over a save
+                log.warning("arena: saving %s failed: %s", r.name, exc)
 
     def close(self) -> None:
+        self.save(force=True)
         for r in self.runners.values():
             try:
                 r.store.close()
@@ -400,6 +485,7 @@ class StrategyArena:
             return False
         was_enabled = runner.enabled
         runner.store.close()
+        self.runners.pop(name, None)
         db_file = self._arena_dir / f"{name}.sqlite"
         for suffix in ("", "-wal", "-shm"):
             p = Path(f"{db_file}{suffix}")
@@ -413,7 +499,12 @@ class StrategyArena:
         for r in self.runners.values():
             r.last_prices[sym] = trade.price
             if r.enabled or r.engine.trades:
-                await r.paper.on_trade(trade)
+                try:
+                    await r.paper.on_trade(trade)
+                except Exception as exc:  # noqa: BLE001 - one strategy must not stop the rest
+                    r.errors += 1
+                    r.dirty = True
+                    log.warning("arena %s: fill simulation failed: %s", r.name, exc)
 
     async def on_scan(
         self,
@@ -426,23 +517,43 @@ class StrategyArena:
         for name, r in self.runners.items():
             if not r.enabled:
                 continue
-            sig = score_setup(result, r.settings)
-            signals[name] = sig
-            if not sig.accepted:
-                r.signals_rejected += 1
-                continue
-            r.signals_accepted += 1
-            if any(t.symbol == sym for t in r.engine.trades.values()):
-                continue
-            fast_start = self.fast_start_from_cache or bool(
-                getattr(r.settings.runtime, "fast_start_from_cache", False)
-            )
-            if not fast_start and r.settings.runtime.min_live_minutes > 0:
-                live_for = (now - live_since) if live_since else timedelta(0)
-                if live_for < timedelta(minutes=r.settings.runtime.min_live_minutes):
-                    continue
-            await r.engine.submit(sig, strategy=name, strategy_settings=r.settings)
+            try:
+                await self._consider(name, r, sym, result, live_since, now, signals)
+            except Exception as exc:  # noqa: BLE001 - one strategy must not stop the rest
+                r.errors += 1
+                r.dirty = True
+                log.warning("arena %s: %s scan failed: %s", name, sym, exc)
         return signals
+
+    async def _consider(
+        self, name: str, r: StrategyRunner, sym: str, result: ScanResult,
+        live_since: datetime | None, now: datetime, signals: dict[str, TradeSignal],
+    ) -> None:  # fmt: skip
+        sig = score_setup(result, r.settings)
+        signals[name] = sig
+        r.dirty = True
+        if not sig.accepted:
+            r.signals_rejected += 1
+            return
+        r.signals_accepted += 1
+
+        def skip(why: str) -> None:
+            r.skips[why] = r.skips.get(why, 0) + 1
+
+        if any(t.symbol == sym for t in r.engine.trades.values()):
+            skip("already in a trade on this coin")
+            return
+        fast_start = self.fast_start_from_cache or bool(
+            getattr(r.settings.runtime, "fast_start_from_cache", False)
+        )
+        if not fast_start and r.settings.runtime.min_live_minutes > 0:
+            live_for = (now - live_since) if live_since else timedelta(0)
+            if live_for < timedelta(minutes=r.settings.runtime.min_live_minutes):
+                skip("warming up after a restart")
+                return
+        trade, reasons = await r.engine.submit(sig, strategy=name, strategy_settings=r.settings)
+        if trade is None:
+            skip(short_reason(reasons[0]) if reasons else "refused")
 
     async def on_tick(self) -> None:
         for r in self.runners.values():
@@ -451,6 +562,7 @@ class StrategyArena:
                     await r.engine.on_tick()
                 except Exception as exc:  # noqa: BLE001
                     log.debug("arena tick failed for %s: %s", r.name, exc)
+        self.save()
 
     def _unrealized_for(self, r: StrategyRunner) -> float:
         total = ZERO
@@ -465,7 +577,10 @@ class StrategyArena:
         since = self._clock() - timedelta(days=days)
         rows: list[dict[str, Any]] = []
         for name, r in self.runners.items():
-            trades = r.store.trades_since(since)
+            every = r.store.trades_since(since)
+            # trades the app lost on a restart (before accounts were saved): unknown result
+            lost = [t for t in every if any(x in (t.exit_reason or "") for x in LOST_ON_RESTART)]
+            trades = [t for t in every if t not in lost]
             upnl = self._unrealized_for(r)
             realized_sum = sum(
                 (float(t.net_pnl) for t in trades if t.state is TradeState.CLOSED), 0.0
@@ -491,6 +606,9 @@ class StrategyArena:
                     signals_rejected=r.signals_rejected,
                 )
             )
+            rows[-1]["lost_to_restarts"] = len(lost)
+            rows[-1]["not_traded"] = dict(sorted(r.skips.items(), key=lambda kv: -kv[1]))
+            rows[-1]["errors"] = r.errors
         rows.sort(
             key=lambda x: (
                 x["enabled"],

@@ -42,7 +42,7 @@ from orderflow.modules.absorption import IcebergDetector
 from orderflow.modules.gex import GexResult, compute_gex
 from orderflow.modules.scoring import TradeSignal, log_decision, score_setup
 from orderflow.pipeline.replay import HistoryBuilder, ScanResult, scan_and_analyze
-from orderflow.runtime.arena import StrategyArena
+from orderflow.runtime.arena import StrategyArena, restore_paper, save_paper
 from orderflow.runtime.feeds import BinanceFeed, BybitFeed, Feed, SyntheticFeed
 from orderflow.runtime.github_backtest import GitHubBacktests, GitHubUploads
 from orderflow.runtime.notifier import TelegramNotifier
@@ -151,6 +151,7 @@ class Runtime:
         )
         self.fast_start_override: bool | None = None
         self.paper: PaperBroker | None = None
+        self._paper_saved = -1
         self.started: datetime | None = None
         self.phase = "starting"
         self.equity: Decimal | None = None  # refreshed by the tick loop
@@ -234,6 +235,10 @@ class Runtime:
         for sym, inst in list(self.instruments.items()):
             self._register(sym, inst)
         broker = self._broker or await self._make_broker()
+        if self.paper is not None and broker is self.paper:
+            # a paper account survives restarts (positions, resting orders, balance)
+            restore_paper(self.paper, store, float(self.s.account.paper_starting_balance))
+            self._paper_saved = self.paper.changes
         news_cfg = self.s.news
         news = load_news_calendar(news_cfg, self.config_dir) if news_cfg.calendar_path else []
         self.engine = ExecutionEngine(
@@ -531,6 +536,9 @@ class Runtime:
                     await self.engine.on_tick()
                     if self.arena is not None:
                         await self.arena.on_tick()
+                    if self.paper is not None and self.paper.changes != self._paper_saved:
+                        save_paper(self.paper, self.engine.store)
+                        self._paper_saved = self.paper.changes
                 except Exception as exc:  # noqa: BLE001 - never crash TaskGroup on transient error
                     log.warning("on_tick failed: %s", exc)
             now = self.now()
@@ -722,6 +730,8 @@ class Runtime:
                     tg.create_task(serve(self))
         finally:
             if self.engine is not None:
+                if self.paper is not None:
+                    save_paper(self.paper, self.engine.store)
                 self.engine.store.close()
             if self.arena is not None:
                 self.arena.close()

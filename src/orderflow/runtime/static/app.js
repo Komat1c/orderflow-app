@@ -157,6 +157,7 @@ function renderArena(d) {
           <div>
             <div class="row" style="gap:6px"><b>${esc(s.label)}</b>${pills}</div>
             <div class="sub">signals ${s.signals_accepted} accepted / ${s.signals_rejected} rejected · fees $${num(s.fees_paid)}</div>
+            ${notTraded(s)}
           </div>
           <div class="row" style="gap:6px">
             <button class="toggle-btn ${s.enabled ? "on" : "off"}" data-toggle-strat="${esc(s.strategy)}" data-next="${s.enabled ? "0" : "1"}">${s.enabled ? "ON" : "OFF"}</button>
@@ -174,6 +175,16 @@ function renderArena(d) {
         </div>
       </div>`;
   }).join("");
+}
+
+// Why accepted signals did not become trades, and data the strategy lost.
+function notTraded(s) {
+  const skips = Object.entries(s.not_traded || {}).slice(0, 3);
+  const parts = [];
+  if (skips.length) parts.push(`not traded: ${skips.map(([why, n]) => `${esc(why)} ${n}`).join(" · ")}`);
+  if (s.lost_to_restarts) parts.push(`${s.lost_to_restarts} older trade${s.lost_to_restarts === 1 ? "" : "s"} lost to app restarts (left out of the stats)`);
+  if (s.errors) parts.push(`${s.errors} error${s.errors === 1 ? "" : "s"} (see Control → Diagnostics)`);
+  return parts.length ? `<div class="sub small muted">${parts.join("<br>")}</div>` : "";
 }
 
 // ---------------------------------------------------------------- positions & history
