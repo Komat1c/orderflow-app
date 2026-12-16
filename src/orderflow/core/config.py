@@ -496,6 +496,8 @@ class ScoringSettings(_Strict):
     veto_no_follow_through_sweep: bool = False
     veto_imbalance_down: bool = False
     require_deep_sweep: bool = False
+    # Strategy filter: component -> minimum value (0-1); a missing or lower value is a veto.
+    require_components: dict[str, Annotated[float, Field(ge=0, le=1)]] | None = None
     at_low_untested_credit: Annotated[float, Field(ge=0, le=1)]
     absorption_pending_credit: Annotated[float, Field(ge=0, le=1)]
     iceberg_bonus: Annotated[float, Field(ge=0, le=1)]
@@ -527,6 +529,8 @@ class ScoringSettings(_Strict):
             raise ValueError(f"scoring.weights must have exactly these keys: {SCORE_COMPONENTS}")
         if sum(self.weights.values()) <= 0:
             raise ValueError("at least one scoring weight must be positive")
+        if self.require_components and not set(self.require_components) <= set(SCORE_COMPONENTS):
+            raise ValueError(f"scoring.require_components keys must be among {SCORE_COMPONENTS}")
         if set(self.gamma_credit) != {"positive", "neutral", "negative"}:
             raise ValueError("gamma_credit needs keys positive, neutral, negative")
         if self.directions != ["long"]:
@@ -660,6 +664,8 @@ class RuntimeSettings(_Strict):
     fast_start_from_cache: bool = False
     arena_enabled: bool = True
     multi_strategy_live: bool = True
+    # False = this strategy only ever trades its paper shadow (profiles set it per strategy)
+    live_eligible: bool = True
     arena_strategies: list[str] | None = None
     arena_starting_balance: Positive = 10000.0
 

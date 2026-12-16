@@ -339,7 +339,9 @@ class Runtime:
             accepted = [
                 (name, sig, self.arena.runners[name].settings)
                 for name, sig in arena_sigs.items()
-                if sig.accepted and name in self.arena.runners
+                if sig.accepted
+                and name in self.arena.runners
+                and self._may_route(self.arena.runners[name].settings)
             ]
             if accepted:
                 accepted.sort(
@@ -351,10 +353,15 @@ class Runtime:
                 await self._on_accepted(
                     sym, win_sig, strategy=win_name, strategy_settings=win_settings
                 )
-        elif signal.accepted:
+        elif signal.accepted and self._may_route(self.s):
             await self._on_accepted(
                 sym, signal, strategy=self.s.runtime.strategy, strategy_settings=self.s
             )
+
+    def _may_route(self, strategy_settings: Settings) -> bool:
+        """Paper-only strategies (``runtime.live_eligible: false``) never reach a live or demo
+        account; they keep trading in their own paper shadow in the arena."""
+        return self.s.app.mode is not Mode.LIVE or strategy_settings.runtime.live_eligible
 
     async def _on_accepted(
         self,

@@ -1,0 +1,14 @@
+# Gamma support: dealers are long gamma / the low sits near the put wall (BTC and ETH only).
+# Hypothesis, not tested yet. PAPER ONLY: never trades a live or demo account
+# (runtime.live_eligible: false), whatever the multi-strategy setting.
+# Selection is by the required evidence; the score floor is the study floor (0.3)
+# because the combined score has not predicted outcomes in the real-data backtests.
+runtime:
+  live_eligible: false
+scoring:
+  require_components: {gamma: 0.7}
+  min_score: 0.3
+  min_rr: 1.5
+backtest:
+  grid_min_score: [0.3]   # fixed in advance: no tuning
+  grid_min_rr: [1.5]

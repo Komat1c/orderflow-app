@@ -313,6 +313,11 @@ def score_setup(result: ScanResult, settings: Settings) -> TradeSignal:
     comps["value_reclaim"], whys["value_reclaim"] = _value_reclaim(cw, cfg)
     comps["gamma"], whys["gamma"] = _gamma(result, cfg)
 
+    for comp, need in (cfg.require_components or {}).items():
+        have = comps.get(comp)
+        if have is None or have < need:
+            got = "missing" if have is None else f"{have:.2f}"
+            rejections.append(f"strategy needs {comp} >= {need:.2f} (got {got})")
     if w.swept and not w.reclaimed:
         rejections.append(f"price still below the {w.sessions}D low: no reclaim yet")
     if cfg.require_deep_sweep and not (w.sweep is SweepTag.FOLLOW_THROUGH and w.reclaimed):

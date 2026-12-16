@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from orderflow.core.config import RrBasis, ScoringSettings, ValidationError
+from orderflow.core.config import RrBasis, ScoringSettings, Settings, ValidationError
 from orderflow.core.models import Instrument, Side
 from orderflow.core.sessions import SessionCalendar
 from orderflow.modules.absorption import AbsorptionEvent, AbsorptionStatus
@@ -284,3 +284,35 @@ def test_require_deep_sweep(base: ScanResult) -> None:
     deep = replace(base.candidate, windows=(replace(w, sweep=SweepTag.FOLLOW_THROUGH),))
     sig = score_setup(with_evidence(replace(base, candidate=deep)), cfg)
     assert not any("not a deep sweep" in v for v in sig.vetoes)
+
+
+def test_require_components_filters_by_evidence(base: ScanResult) -> None:
+    def with_req(req: dict[str, float]) -> Settings:
+        return S.model_copy(
+            update={"scoring": S.scoring.model_copy(update={"require_components": req})}
+        )
+
+    sig = score_setup(with_evidence(base), S)
+    have = sig.components["exhaustion"]
+    assert have is not None and have > 0
+    ok = score_setup(with_evidence(base), with_req({"exhaustion": have}))
+    assert not any("strategy needs" in v for v in ok.vetoes)
+    assert have < 1.0
+    no = score_setup(with_evidence(base), with_req({"exhaustion": min(1.0, have + 0.01)}))
+    assert any("strategy needs exhaustion" in v for v in no.vetoes)
+    missing = score_setup(base, with_req({"absorption": 0.6}))  # no footprint evidence added
+    assert any("strategy needs absorption" in v for v in missing.vetoes)
+
+
+def test_new_strategy_profiles_load_and_are_paper_only() -> None:
+    from orderflow.core.config import load_settings
+
+    from .conftest import CONFIG_PATH
+
+    expect = {"absorption": "absorption", "exhaustion": "exhaustion",
+              "delta_divergence": "divergence", "value_reclaim": "value_reclaim",
+              "gamma_support": "gamma"}  # fmt: skip
+    for name, comp in expect.items():
+        s = load_settings(CONFIG_PATH, CONFIG_PATH.parent / "profiles" / f"{name}.yaml")
+        assert s.runtime.live_eligible is False
+        assert set(s.scoring.require_components or {}) == {comp}

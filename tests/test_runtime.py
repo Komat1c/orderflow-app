@@ -265,3 +265,23 @@ def test_is_bot_close_falls_back_to_bot_trade_times() -> None:
     assert is_bot_close(rec(None, dt=60), bot, w)  # unknown: a bot close 60 s apart
     assert not is_bot_close(rec(None, dt=600), bot, w)
     assert not is_bot_close(rec(None, "ETHUSDT"), bot, w)  # that bot trade never closed
+
+
+def test_paper_only_strategies_never_route_to_a_live_account(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from orderflow.core.config import LIVE_ENV_FLAG, Mode, load_settings
+
+    monkeypatch.setenv(LIVE_ENV_FLAG, "yes")
+    from orderflow.runtime.service import Runtime
+
+    from .conftest import CONFIG_PATH
+
+    base = load_settings(CONFIG_PATH)
+    live = base.model_copy(update={"app": base.app.model_copy(update={"mode": Mode.LIVE})})
+    paper_only = load_settings(CONFIG_PATH, CONFIG_PATH.parent / "profiles" / "absorption.yaml")
+    assert Runtime._may_route(SimpleNamespace(s=live), base)  # type: ignore[arg-type]
+    assert not Runtime._may_route(SimpleNamespace(s=live), paper_only)  # type: ignore[arg-type]
+    assert Runtime._may_route(SimpleNamespace(s=base), paper_only)  # type: ignore[arg-type]  # paper

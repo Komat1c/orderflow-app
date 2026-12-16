@@ -45,6 +45,11 @@ STRATEGY_LABELS: dict[str, str] = {
     "conservative": "Conservative",
     "active_reversal": "Active Reversal",
     "fast_test": "Fast Test",
+    "absorption": "Absorption (paper)",
+    "exhaustion": "Exhaustion (paper)",
+    "delta_divergence": "Delta Divergence (paper)",
+    "value_reclaim": "Value Reclaim (paper)",
+    "gamma_support": "Gamma Support (paper)",
 }
 
 
@@ -455,7 +460,11 @@ class StrategyArena:
                 (float(t.net_pnl) for t in trades if t.state is TradeState.CLOSED), 0.0
             )
             eq = r.start_equity + realized_sum + upnl
-            live_ok = r.enabled and (self.multi_strategy_live or name == self.primary_strategy)
+            live_ok = (
+                r.enabled
+                and r.settings.runtime.live_eligible  # paper-only profiles never trade live
+                and (self.multi_strategy_live or name == self.primary_strategy)
+            )
             rows.append(
                 compute_strategy_stats(
                     name,
