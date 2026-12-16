@@ -1,0 +1,160 @@
+name: Strategy search
+run-name: "Strategy search · ${{ inputs.mode }} · ${{ inputs.mode == 'record' && format('{0} {1} to {2}', inputs.symbols, inputs.start, inputs.end) || inputs.config }}"
+
+# Two steps, both from GitHub (Actions -> Strategy search -> Run workflow) or the app:
+#   record: ONE tick replay of the period on Bybit's own trades (chunks on several machines)
+#           saves every setup, its price path and the tick simulator's results as assets of
+#           the release named by `dataset` (done once; minutes-heavy).
+#   search: downloads that dataset and runs the discovery funnel (orderflow.search):
+#           walk-forward optimization, frozen out-of-sample portfolio validation, robustness
+#           and the one-time holdout vault. The report is committed to reports/.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "record (build the dataset once) or search"
+        default: "search"
+      symbols:
+        description: "record: symbols"
+        default: "BTCUSDT,ETHUSDT"
+      start:
+        description: "record: first day"
+        default: "2023-01-01"
+      end:
+        description: "record: last day"
+        default: "2025-12-31"
+      dataset:
+        description: "Release holding the recording"
+        default: "setups-v1"
+      config:
+        description: "search: config/search/<name>.yaml"
+        default: "orderflow"
+      budget:
+        description: "search: optional trials per family per fold (default from the config)"
+        default: ""
+
+permissions:
+  contents: write   # release assets (record), report commit (search)
+
+env:
+  MODE: ${{ inputs.mode }}
+  SYMBOLS: ${{ inputs.symbols }}
+  START: ${{ inputs.start }}
+  END: ${{ inputs.end }}
+  DATASET: ${{ inputs.dataset }}
+  CONFIG: ${{ inputs.config }}
+  BUDGET: ${{ inputs.budget }}
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  plan:
+    if: inputs.mode == 'record'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      groups: ${{ steps.plan.outputs.groups }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e .
+      - name: Check inputs, create the dataset release
+        id: plan
+        run: |
+          [[ "$SYMBOLS" =~ ^[A-Z0-9]+(,[A-Z0-9]+)*$ ]] || { echo "bad symbols"; exit 1; }
+          [[ "$START" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && "$END" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "bad dates"; exit 1; }
+          [[ "$DATASET" =~ ^setups-[a-z0-9.-]+$ ]] || { echo "bad dataset name"; exit 1; }
+          gh release view "$DATASET" >/dev/null 2>&1 || gh release create "$DATASET" \
+            --prerelease --latest=false --title "Strategy search recording $DATASET" \
+            --notes "Recorded setups, price paths and tick-simulator results ($SYMBOLS, $START to $END, Bybit trades). Used by the Strategy search workflow; not an app build."
+          groups=$(python -m orderflow.backtest --symbols "$SYMBOLS" --start "$START" --end "$END" \
+            --source bybit --strategies standard --print-chunks 2 | tail -1)
+          echo "groups=$groups" >> "$GITHUB_OUTPUT"
+
+  record:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        chunks: ${{ fromJSON(needs.plan.outputs.groups) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e ".[search]"
+      - uses: actions/cache@v4
+        with:
+          path: data/bybit/compact
+          key: compact-bybit-${{ github.run_id }}-${{ strategy.job-index }}
+          restore-keys: compact-bybit-
+      - name: Replay and record
+        env:
+          CHUNKS: ${{ matrix.chunks }}
+        run: |
+          python -m orderflow.backtest --symbols "$SYMBOLS" --start "$START" --end "$END" \
+            --source bybit --download --strategies standard --chunks "$CHUNKS" \
+            --record-dir rec --parts-out parts --jobs 2 2>&1 | grep -v " INFO " || true
+          ls -la rec
+          test -n "$(ls rec/setups-*.csv.gz 2>/dev/null)"
+      - name: Upload to the dataset release
+        run: gh release upload "$DATASET" rec/* --clobber
+
+  search:
+    if: inputs.mode == 'search'
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e ".[search]"
+      - name: Download the recording
+        run: |
+          [[ "$DATASET" =~ ^setups-[a-z0-9.-]+$ ]] || { echo "bad dataset name"; exit 1; }
+          gh release download "$DATASET" -D data/setups --pattern "*" --clobber
+          ls data/setups | head -50
+      - name: Search
+        run: |
+          [[ "$CONFIG" =~ ^[a-z0-9_]+$ ]] || { echo "bad config name"; exit 1; }
+          [[ -z "$BUDGET" || "$BUDGET" =~ ^[0-9]{1,5}$ ]] || { echo "bad budget"; exit 1; }
+          out="reports/$(date -u +%Y%m%d-%H%M)-search-$CONFIG"
+          python -m orderflow.search --config "config/search/$CONFIG.yaml" --data data/setups \
+            --out "$out" --audit reports/search/vault_audit.json --dataset "$DATASET" \
+            ${BUDGET:+--budget "$BUDGET"} --jobs 2 2>&1 | tee search.log | grep -v " INFO " || true
+          test -f "$out/README.md"
+          echo "OUT=$out" >> "$GITHUB_ENV"
+      - name: Commit report
+        run: |
+          git config user.name "Orderflow Search"
+          git config user.email "orderflow-builder@users.noreply.github.com"
+          d="$(basename "$OUT")"
+          rm -rf /tmp/report && cp -r "$OUT" /tmp/report && cp reports/search/vault_audit.json /tmp/vault_audit.json
+          pushed=false
+          for i in 1 2 3 4 5 6; do
+            git fetch -q origin "$GITHUB_REF_NAME"
+            git reset -q --hard FETCH_HEAD
+            rm -rf "$OUT" && mkdir -p reports/search && cp -r /tmp/report "$OUT"
+            # the audit log only grows: keep every entry from both sides
+            python -m orderflow.search.reporting --merge-audit reports/search/vault_audit.json /tmp/vault_audit.json
+            cp "$OUT/README.md" reports/LATEST.md
+            sed -i -e "s#](\([a-z0-9_./-]*\.\(svg\|md\|json\)\))#](${d}/\1)#g" reports/LATEST.md
+            git add reports
+            git commit -q -m "Strategy search report ${d} [skip ci]"
+            if git push -q origin "HEAD:$GITHUB_REF_NAME"; then pushed=true; break; fi
+            sleep $((i * 7))
+          done
+          $pushed
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: search-report
+          path: |
+            reports/
+            search.log
+          retention-days: 14

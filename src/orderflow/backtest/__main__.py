@@ -141,6 +141,7 @@ class Job:
     names: list[str] | None
     source: str = data.BINANCE
     exit_days: int = 0  # replay this many days past ``last`` so open trades can close
+    record_dir: str | None = None  # strategy search: save setups, bars and tick results
 
 
 @dataclass
@@ -224,10 +225,29 @@ def _run_symbol(job: Job) -> Part:
                  cov["iceberg_days"], cov["gex_days"])  # fmt: skip
     stats: Stats = {}
     counted = _Counted(trades)
+    stream: Iterable[Trade] = counted
+    setups = bars = None
+    if job.record_dir:
+        from orderflow.search.record import BarRecorder, SetupRecorder
+
+        setups = SetupRecorder(settings)
+        bars = BarRecorder(counted, evaluate_from, inst.tick_size,
+                           settings.backtest.record_bar_seconds)  # fmt: skip
+        stream = bars
     out = simulate_strategies(
-        strategies, inst, counted, evaluate_from, mirror=mirror, recordings=recordings,
-        evaluate_until=until, stats=stats,
+        strategies, inst, stream, evaluate_from, mirror=mirror, recordings=recordings,
+        evaluate_until=until, stats=stats, on_scan=setups,
     )  # fmt: skip
+    if job.record_dir and setups is not None and bars is not None:
+        from orderflow.search.record import TICKSIM_COLUMNS, ticksim_rows, write_csv
+
+        d = Path(job.record_dir)
+        tag = f"{inst.symbol}-{job.first}"
+        setups.write(d / f"setups-{tag}.csv.gz")
+        bars.save(d / f"bars-{tag}.npz")
+        first_name = next(iter(out))
+        write_csv(d / f"ticksim-{tag}.csv.gz", TICKSIM_COLUMNS, ticksim_rows(out[first_name]))
+        log.info("%s: recorded %d setups, %d bars", tag, len(setups.rows), len(bars.t))
     cov["prints"] = counted.n
     cov["missing_days"] = sum(first <= d <= last for d in missing)
     return Part(inst.symbol, job.first, job.last, inst, out, cov, stats)
@@ -448,6 +468,10 @@ def main() -> None:
     p.add_argument("--from-parts", type=Path, help="build the report from saved chunks")
     p.add_argument("--reconcile", help="the app's demo trades (JSON): compare trade by trade")
     p.add_argument(
+        "--record-dir", type=Path,
+        help="strategy search: record every setup, the price path and tick results here",
+    )  # fmt: skip
+    p.add_argument(
         "--instruments", type=Path,
         help="JSON {symbol: {tick_size, lot_size, min_notional}} (e.g. from the app)",
     )  # fmt: skip
@@ -491,6 +515,7 @@ def main() -> None:
                     args.demo,
                     names,
                     source,
+                    record_dir=str(args.record_dir) if args.record_dir else None,
                 ),
                 # never chunked: synthetic data depends on its date range, and a mirrored
                 # (short) test takes its mirror constant from the first price of the run

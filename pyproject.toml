@@ -19,6 +19,8 @@ dependencies = [
 [project.optional-dependencies]
 server = ["asyncpg>=0.29"]  # TimescaleDB storage (desktop/server only)
 dev = ["pytest>=8", "pytest-asyncio>=0.23", "mypy>=1.8", "ruff>=0.4"]
+# Strategy search (desktop / GitHub only, never on the phone)
+search = ["numpy>=1.26", "pandas>=2.1", "pyarrow>=15", "optuna>=3.6"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -34,6 +36,14 @@ pythonpath = ["src"]
 [tool.mypy]
 strict = true
 python_version = "3.11"
+
+# The strategy search's numeric libraries (desktop/GitHub only) are typed as Any here: the
+# app itself targets Python 3.11 on the phone, which their stubs no longer parse.
+[[tool.mypy.overrides]]
+module = ["numpy", "numpy.*", "pandas", "pandas.*", "optuna", "optuna.*", "numba", "numba.*", "pyarrow", "pyarrow.*"]
+follow_imports = "skip"
+follow_imports_for_stubs = true
+ignore_missing_imports = true
 
 [tool.ruff]
 line-length = 100

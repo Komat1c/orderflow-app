@@ -32,7 +32,7 @@ from __future__ import annotations
 import logging
 import math
 from collections import deque
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -248,6 +248,7 @@ def simulate_strategies(
     recordings: Recordings | None = None,
     evaluate_until: datetime | None = None,
     stats: dict[str, dict[str, int]] | None = None,
+    on_scan: Callable[[datetime, ScanResult, HistoryBuilder], None] | None = None,
 ) -> dict[str, list[Candidate]]:
     """Replay one symbol ONCE and score every strategy on the same scans.
 
@@ -263,7 +264,8 @@ def simulate_strategies(
     ``evaluate_until``: no new setups from then on; the replay continues only until every
     open bracket has closed (a chunk of a longer run). ``stats``, if given, receives per
     strategy the number of setups and of limit entries that never filled (not counted as
-    trades)."""
+    trades). ``on_scan`` is called with every scan result (the strategy search records
+    them)."""
     if not strategies:
         return {}
     names = list(strategies)
@@ -328,6 +330,8 @@ def simulate_strategies(
         )
         if result is None:
             continue
+        if on_scan is not None:
+            on_scan(t.ts, result, hb)
         for tr in tracks.values():
             _consider(tr, result, instrument, t.ts)
     for tr in tracks.values():

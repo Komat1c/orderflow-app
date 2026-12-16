@@ -804,6 +804,8 @@ class BacktestSettings(_Strict):
     # chunk keeps replaying up to chunk_exit_days past its end so open trades can close.
     chunk_days: Annotated[int, Field(ge=7)] = 183
     chunk_exit_days: Annotated[int, Field(ge=1, le=30)] = 5
+    # Strategy search recordings (--record-dir): price path resolution in seconds.
+    record_bar_seconds: Annotated[int, Field(ge=1, le=300)] = 15
 
     @model_validator(mode="after")
     def _grid(self) -> BacktestSettings:

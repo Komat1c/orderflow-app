@@ -370,6 +370,7 @@ backtest:
   bybit_data_url: https://public.bybit.com/trading
   chunk_days: 183                     # long runs replay in chunks of this many days, in parallel
   chunk_exit_days: 5                  # a chunk keeps replaying this long so its open trades can close
+  record_bar_seconds: 15              # strategy search recordings: price path resolution
 
 # ---------------------------------------------------------------- real-data backtests on GitHub
 # The Backtest tab can start .github/workflows/backtest.yml (real Binance trades, run on
