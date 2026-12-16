@@ -352,3 +352,21 @@ backtest:
   min_trades_for_verdict: 30          # fewer out-of-sample trades than this = "not enough evidence"
   bootstrap_samples: 2000             # confidence interval for expectancy
   seed: 7
+
+# ---------------------------------------------------------------- real-data backtests on GitHub
+# The Backtest tab can start .github/workflows/backtest.yml (real Binance trades, run on
+# GitHub's servers) and show its reports. Token and repository come from the environment
+# (GITHUB_TOKEN, GITHUB_REPO), set by the app's Settings screen.
+github:
+  api_url: https://api.github.com
+  api_version: "2022-11-28"
+  default_repo: ""                     # used when GITHUB_REPO is not set
+  workflow: backtest.yml
+  ref: main
+  reports_dir: reports
+  timeout_s: 20
+  default_days: 60
+  max_days: 366
+  max_symbols: 6
+  runs_listed: 8
+  reports_listed: 20

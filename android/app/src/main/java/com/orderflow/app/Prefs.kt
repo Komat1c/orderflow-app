@@ -25,6 +25,8 @@ object Prefs {
         "TELEGRAM_BOT_TOKEN",
         "TELEGRAM_CHAT_ID",
         "ORDERFLOW_ALLOW_LIVE",
+        "GITHUB_TOKEN",
+        "GITHUB_REPO",
     )
 
     private fun sp(ctx: Context): SharedPreferences = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
@@ -94,6 +96,8 @@ object Prefs {
         get(ctx, "bybit_secret").takeIf { it.isNotEmpty() }?.let { out["BYBIT_API_SECRET"] = it }
         get(ctx, "telegram_token").takeIf { it.isNotEmpty() }?.let { out["TELEGRAM_BOT_TOKEN"] = it }
         get(ctx, "telegram_chat").takeIf { it.isNotEmpty() }?.let { out["TELEGRAM_CHAT_ID"] = it }
+        get(ctx, "github_token").takeIf { it.isNotEmpty() }?.let { out["GITHUB_TOKEN"] = it }
+        get(ctx, "github_repo").takeIf { it.isNotEmpty() }?.let { out["GITHUB_REPO"] = it }
         if (isLive(ctx)) out["ORDERFLOW_ALLOW_LIVE"] = "yes"
         return out
     }

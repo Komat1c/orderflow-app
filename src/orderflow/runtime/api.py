@@ -14,6 +14,9 @@ Endpoints
   GET  /api/symbol/<SYM>      full latest analysis and decision for one symbol
   GET  /api/trades?days=7     trade history from the state store
   GET  /api/external?days=7   positions closed outside the bot (exchange records)
+  GET  /api/gh                real-data backtests on GitHub: runs and reports
+  GET  /api/gh/report?name=   one report (Markdown + equity curve)
+  POST /api/gh/run            start a real-data backtest on GitHub
   GET  /api/events            recent events
   GET  /api/universe          whole-market screen (Bybit): nearest to a low, deep set
   POST /api/kill              engage kill switch   (JSON body {"reason": "..."} optional)
@@ -33,6 +36,7 @@ import logging
 import mimetypes
 import os
 import secrets
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from decimal import Decimal
 from enum import Enum
@@ -41,6 +45,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from orderflow.core.models import Venue
+from orderflow.runtime.github_backtest import GitHubBacktests, GitHubError
 
 if TYPE_CHECKING:
     from orderflow.runtime.service import Runtime
@@ -116,6 +121,44 @@ def positions_view(rt: Runtime) -> list[dict[str, Any]]:
         "entry": p.entry_price, "mark": p.mark_price, "upnl": p.unrealized_pnl,
         "managed": p.symbol in managed, "as_of": rt.positions_ts,
     } for p in sorted(rt.positions.values(), key=lambda p: p.symbol)]  # fmt: skip
+
+
+# ------------------------------------------------------------ real-data backtests (GitHub)
+
+
+def gh_client(rt: Runtime) -> GitHubBacktests:
+    client = getattr(rt, "github", None)
+    if client is None:
+        client = GitHubBacktests(rt.s.github)
+        rt.github = client
+    return client
+
+
+def gh_profiles(rt: Runtime) -> list[str]:
+    from orderflow.runtime.arena import discover_strategies
+
+    return discover_strategies(rt.config_dir)
+
+
+async def gh_call(fn: Callable[[], Awaitable[Any]]) -> tuple[int, str, bytes]:
+    try:
+        return 200, "application/json", dumps(await fn())
+    except GitHubError as exc:
+        return 400, "application/json", dumps({"error": str(exc)})
+
+
+async def gh_view(rt: Runtime) -> tuple[int, str, bytes]:
+    """Whether GitHub is set up, recent backtest runs and report folders."""
+    gh = gh_client(rt)
+    out: dict[str, Any] = {"configured": gh.configured, "repo": gh.repo,
+                           "strategies": gh_profiles(rt), "runs": [], "reports": []}  # fmt: skip
+    if gh.configured:
+        try:
+            out["runs"] = await gh.runs()
+            out["reports"] = await gh.reports()
+        except GitHubError as exc:
+            out["error"] = str(exc)
+    return 200, "application/json", dumps(out)
 
 
 def external_view(rt: Runtime, days: int) -> dict[str, Any]:
@@ -395,12 +438,30 @@ class Api:
                 from orderflow.runtime.arena_api import get_job_status
                 job = get_job_status(parts[1])
                 return ok(job) if job is not None else bad("unknown job", 404)
+            if parts == ["gh"]:
+                return await gh_view(rt)
+            if parts == ["gh", "report"]:
+                name = query.get("name", [""])[0]
+                return await gh_call(lambda: gh_client(rt).report(name))
             if parts == ["backtest", "last"]:
                 from orderflow.runtime.arena_api import get_last_backtest_report
                 return ok(get_last_backtest_report(rt))
             return bad("not found", 404)
         if method != "POST":
             return bad("method not allowed", 405)
+        if parts == ["gh", "run"]:
+            gh_syms = payload.get("symbols")
+            if not isinstance(gh_syms, list) or not all(isinstance(x, str) for x in gh_syms):
+                return bad("symbols must be a list of strings")
+            days_raw = payload.get("days")
+            try:
+                gh_days = int(days_raw) if days_raw not in (None, "") else None
+            except (TypeError, ValueError):
+                return bad("days must be an integer")
+            return await gh_call(lambda: gh_client(rt).start(
+                gh_syms, gh_days, payload.get("start") or None, payload.get("end") or None,
+                str(payload.get("profile") or "standard"), gh_profiles(rt),
+            ))  # fmt: skip
         if parts == ["arena", "toggle"]:
             from orderflow.runtime.arena_api import toggle_arena_strategy
             return ok(

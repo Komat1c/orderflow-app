@@ -1,4 +1,5 @@
 name: Backtest
+run-name: "Backtest ${{ inputs.symbols }} · ${{ inputs.profile || 'standard' }} · ${{ inputs.start || format('{0} days', inputs.days) }}${{ inputs.end && format(' to {0}', inputs.end) || '' }}"
 
 # Run from the GitHub app or website: Actions -> Backtest -> Run workflow.
 # Downloads Binance USD-M aggTrades (data.binance.vision), replays them through the same

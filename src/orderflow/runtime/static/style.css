@@ -140,3 +140,16 @@ dialog li { margin: 2px 0; font-size: 12.5px; }
 .tag.prov-demo { background: var(--line); color: var(--muted); }
 .tag.gex-pin { background: rgba(34, 197, 94, 0.16); color: var(--good); }
 .tag.gex-vol { background: rgba(248, 113, 113, 0.18); color: var(--bad); }
+
+/* real-data backtest (GitHub) */
+.sub-h { font-size: 14px; margin: 14px 0 6px; }
+.select { flex: 1; min-height: 36px; border-radius: 8px; padding: 6px 10px; background: var(--bg); color: var(--fg); border: 1px solid var(--line); font: inherit; }
+.md { overflow-x: auto; font-size: 14px; line-height: 1.45; }
+.md h1 { font-size: 17px; margin: 0 0 8px; }
+.md h2 { font-size: 15px; margin: 14px 0 6px; }
+.md table { border-collapse: collapse; font-size: 12px; margin: 6px 0 10px; }
+.md th, .md td { border: 1px solid var(--line); padding: 4px 6px; text-align: left; white-space: nowrap; }
+.md ul { padding-left: 18px; margin: 4px 0 8px; }
+.md img { max-width: 100%; background: #fff; border-radius: 8px; }
+.md code { font-size: 12px; }
+.item.clickable { cursor: pointer; }

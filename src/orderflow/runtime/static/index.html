@@ -86,7 +86,28 @@
 
   <!-- 4. MULTI-MARKET BACKTEST & CANDLE CACHE -->
   <section id="tab-backtest" class="tab">
-    <h2>Multi-Market Universe &amp; Cache</h2>
+    <h2>Real-data backtest <small class="muted">(every real trade, runs on GitHub)</small></h2>
+    <div class="card">
+      <p class="small muted">The honest test for order flow: replays every real Binance trade through the bot's own analysis, with fees, slippage and your risk rules. Runs on GitHub's servers (a month of BTC trades is several GB) and takes from about 20 minutes to a few hours.</p>
+      <div id="ghSetup" class="small muted" hidden></div>
+      <div id="ghForm">
+        <div class="form-row"><input id="ghSymbols" value="BTCUSDT,ETHUSDT" placeholder="BTCUSDT,ETHUSDT"></div>
+        <div class="form-row" style="margin-top:8px">
+          <select id="ghStrategy" class="select"></select>
+          <input id="ghDays" type="number" value="60" min="1" max="366" style="width:74px" title="Days, ending yesterday">
+        </div>
+        <p class="small muted" style="margin:8px 0 4px">Or a fixed period (optional):</p>
+        <div class="form-row"><input id="ghStart" type="date" title="First day"><input id="ghEnd" type="date" title="Last day"></div>
+        <div class="row gap" style="margin-top:10px"><button id="ghRunBtn" class="primary small-btn">Run on GitHub</button><button id="ghRefresh" class="small-btn">Refresh</button></div>
+      </div>
+      <h3 class="sub-h">Runs</h3>
+      <div id="ghRuns" class="list"></div>
+      <h3 class="sub-h">Reports</h3>
+      <div id="ghReports" class="list"></div>
+    </div>
+    <div id="ghReport" class="card md" style="margin-top:10px" hidden></div>
+
+    <h2>Quick candle backtest <small class="muted">(order flow estimated from 1-minute candles)</small></h2>
     <div class="card">
       <p class="small muted">Select a Bybit USDT-Perp universe (sorted by 24h volume) or custom coins, pre-download candles, and backtest everything in the background.</p>
       <div class="form-row">

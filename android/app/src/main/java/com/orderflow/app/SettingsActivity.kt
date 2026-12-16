@@ -55,6 +55,8 @@ class SettingsActivity : Activity() {
     private val strategyBoxes = linkedMapOf<String, CheckBox>()
     private lateinit var bybitKey: EditText
     private lateinit var bybitSecret: EditText
+    private lateinit var ghToken: EditText
+    private lateinit var ghRepo: EditText
 
     private var darkMode: Boolean = true
 
@@ -274,6 +276,16 @@ class SettingsActivity : Activity() {
         tgToken = field("Bot token (from @BotFather)", Prefs.get(this, "telegram_token"), secretField = true)
         tgChat = field("Chat id", Prefs.get(this, "telegram_chat"))
 
+        label("GitHub (real-data backtests)")
+        ghToken = field("Fine-grained token", Prefs.get(this, "github_token"), secretField = true)
+        ghRepo = field("owner/repo", Prefs.get(this, "github_repo", "Komat1c/orderflow-app"))
+        label(
+            "Lets the Backtest tab run the real-trade backtest on GitHub and show its report. " +
+            "Create a fine-grained token for this repository only, with Actions: read and write " +
+            "and Contents: read.",
+            small = true,
+        )
+
         label("Pinned symbols (always analysed live)")
         symbols = field("BTCUSDT,ETHUSDT,SOLUSDT", Prefs.get(this, "symbols", "BTCUSDT,ETHUSDT,SOLUSDT"))
 
@@ -401,6 +413,8 @@ class SettingsActivity : Activity() {
             "binance_secret" to secret.text.toString(),
             "telegram_token" to tgToken.text.toString(),
             "telegram_chat" to tgChat.text.toString(),
+            "github_token" to ghToken.text.toString().trim(),
+            "github_repo" to ghRepo.text.toString().trim(),
             "symbols" to symbols.text.toString(),
             "strategy" to lead,
             "active_strategies" to active.joinToString(","),

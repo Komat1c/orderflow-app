@@ -671,6 +671,23 @@ class RuntimeSettings(_Strict):
     arena_starting_balance: Positive = 10000.0
 
 
+class GitHubSettings(BaseModel):
+    """Real-data backtests run on GitHub (see orderflow.runtime.github_backtest)."""
+
+    api_url: str = "https://api.github.com"
+    api_version: str = "2022-11-28"
+    default_repo: str = ""
+    workflow: str = "backtest.yml"
+    ref: str = "main"
+    reports_dir: str = "reports"
+    timeout_s: Positive = 20.0
+    default_days: Annotated[int, Field(ge=1)] = 60
+    max_days: Annotated[int, Field(ge=1)] = 366
+    max_symbols: Annotated[int, Field(ge=1)] = 6
+    runs_listed: Annotated[int, Field(ge=1, le=100)] = 8
+    reports_listed: Annotated[int, Field(ge=1, le=100)] = 20
+
+
 class AlertSettings(_Strict):
     telegram_token_env: str
     telegram_chat_id_env: str
@@ -741,6 +758,7 @@ class Settings(_Strict):
     screener: ScreenerSettings
     backtest: BacktestSettings
     alerts: AlertSettings
+    github: GitHubSettings = GitHubSettings()
 
     @model_validator(mode="after")
     def _bars_available(self) -> Settings:

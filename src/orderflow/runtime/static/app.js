@@ -57,7 +57,7 @@ document.querySelectorAll("nav.bottom-nav button").forEach((b) => b.addEventList
   document.querySelectorAll("nav.bottom-nav button, .tab").forEach((x) => x.classList.remove("active"));
   b.classList.add("active");
   $(`tab-${b.dataset.tab}`).classList.add("active");
-  if (b.dataset.tab === "backtest") loadCacheStatus();
+  if (b.dataset.tab === "backtest") { loadCacheStatus(); refreshGh(); }
 loadLastBacktest();
   refreshSlow();
 }));
@@ -645,3 +645,96 @@ document.querySelectorAll("[data-theme-opt]").forEach((b) =>
     : (qTheme || document.documentElement.dataset.theme || "dark");
   applyTheme(initialTheme, false);
 }
+
+
+// ---------------------------------------------------------------- real-data backtest (GitHub)
+// Starts .github/workflows/backtest.yml on GitHub, follows its runs and shows the reports.
+const GH_STATUS = { queued: "queued", in_progress: "running", completed: "done", waiting: "waiting", requested: "queued" };
+let ghStrategiesShown = "";
+
+function ghRunLine(r) {
+  const state = r.status === "completed" ? (r.conclusion === "success" ? "done" : (r.conclusion || "done")) : (GH_STATUS[r.status] || r.status);
+  const mins = r.started ? Math.max(0, Math.round((Date.parse(r.status === "completed" ? r.updated : new Date().toISOString()) - Date.parse(r.started)) / 60000)) : 0;
+  const cls = state === "done" ? "pos" : state === "running" || state === "queued" ? "" : "neg";
+  return `<div class="item"><div class="top"><span class="sym">#${esc(r.number)}</span><span class="tag ${cls}">${esc(state)}</span></div>
+    <div class="sub">${esc(r.title || "")}</div><div class="sub">${time(r.started)} · ${mins} min</div></div>`;
+}
+
+async function refreshGh() {
+  let d;
+  try { d = await api("gh"); } catch (e) { $("ghRuns").innerHTML = `<p class="muted">Could not load: ${esc(e.message)}</p>`; return; }
+  $("ghSetup").hidden = d.configured;
+  $("ghForm").hidden = !d.configured;
+  if (!d.configured) {
+    $("ghSetup").textContent = "To use this, add a GitHub token in Settings (fine-grained, this repository only, Actions: read and write, Contents: read).";
+    $("ghRuns").innerHTML = ""; $("ghReports").innerHTML = ""; return;
+  }
+  const strat = (d.strategies || ["standard"]).join(",");
+  if (strat !== ghStrategiesShown) {
+    $("ghStrategy").innerHTML = d.strategies.map((n) => `<option value="${esc(n)}">${esc(sLabel(n))}</option>`).join("");
+    ghStrategiesShown = strat;
+  }
+  if (d.error) { $("ghRuns").innerHTML = `<p class="muted">${esc(d.error)}</p>`; return; }
+  $("ghRuns").innerHTML = d.runs.length ? d.runs.map(ghRunLine).join("") : `<p class="muted">No runs yet.</p>`;
+  $("ghReports").innerHTML = d.reports.length ? d.reports.map((n) =>
+    `<div class="item clickable" data-ghreport="${esc(n)}"><div class="top"><span class="sym">${esc(n)}</span><span class="tag">open</span></div></div>`).join("")
+    : `<p class="muted">No reports yet.</p>`;
+}
+
+// Minimal Markdown for the backtest reports: everything is escaped first, then headings,
+// tables, lists, bold, code and the equity-curve image are turned into HTML.
+function mdToHtml(md, svgB64) {
+  const inline = (s) => esc(s)
+    .replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
+    .replace(/`([^`]+)`/g, "<code>$1</code>");
+  const out = []; let table = null; let list = false;
+  const flushTable = () => {
+    if (!table) return;
+    const [head, ...rows] = table.filter((r) => !/^\s*\|?\s*-{2,}/.test(r.join("|")));
+    out.push(`<table><tr>${head.map((c) => `<th>${inline(c)}</th>`).join("")}</tr>${rows.map((r) => `<tr>${r.map((c) => `<td>${inline(c)}</td>`).join("")}</tr>`).join("")}</table>`);
+    table = null;
+  };
+  const flushList = () => { if (list) { out.push("</ul>"); list = false; } };
+  for (const raw of md.split("\n")) {
+    const line = raw.trimEnd();
+    if (/^\|.*\|$/.test(line)) { flushList(); (table = table || []).push(line.slice(1, -1).split("|").map((c) => c.trim())); continue; }
+    flushTable();
+    const img = line.match(/^!\[[^\]]*\]\(([^)]+)\)$/);
+    if (img) { flushList(); if (svgB64 && /equity\.svg$/.test(img[1])) out.push(`<img alt="equity curve" src="data:image/svg+xml;base64,${svgB64}">`); continue; }
+    const h = line.match(/^(#{1,3})\s+(.*)$/);
+    if (h) { flushList(); out.push(`<h${h[1].length}>${inline(h[2])}</h${h[1].length}>`); continue; }
+    const li = line.match(/^[-*]\s+(.*)$/);
+    if (li) { if (!list) { out.push("<ul>"); list = true; } out.push(`<li>${inline(li[1])}</li>`); continue; }
+    flushList();
+    if (line) out.push(`<p>${inline(line)}</p>`);
+  }
+  flushTable(); flushList();
+  return out.join("");
+}
+
+document.body.addEventListener("click", async (ev) => {
+  const el = ev.target.closest("[data-ghreport]");
+  if (!el) return;
+  const box = $("ghReport");
+  box.hidden = false; box.innerHTML = `<p class="muted">Loading ${esc(el.dataset.ghreport)}…</p>`;
+  try {
+    const r = await api(`gh/report?name=${encodeURIComponent(el.dataset.ghreport)}`);
+    box.innerHTML = `<div class="row between"><b>${esc(r.name)}</b><button class="small-btn" id="ghClose">Close</button></div>` + mdToHtml(r.markdown, r.equity_svg_b64);
+    box.scrollIntoView({ behavior: "smooth" });
+  } catch (e) { box.innerHTML = `<p class="muted">Could not load: ${esc(e.message)}</p>`; }
+});
+document.body.addEventListener("click", (ev) => { if (ev.target.id === "ghClose") $("ghReport").hidden = true; });
+
+$("ghRunBtn").addEventListener("click", async () => {
+  const symbols = $("ghSymbols").value.split(",").map((s) => s.trim().toUpperCase()).filter(Boolean);
+  const body = { symbols, profile: $("ghStrategy").value, days: $("ghDays").value, start: $("ghStart").value, end: $("ghEnd").value };
+  $("ghRunBtn").disabled = true;
+  try {
+    await api("gh/run", "POST", body);
+    toast("Started on GitHub. It shows up under Runs in a few seconds.");
+    setTimeout(refreshGh, 5000);
+  } catch (e) { toast(e.message); }
+  finally { $("ghRunBtn").disabled = false; }
+});
+$("ghRefresh").addEventListener("click", refreshGh);
+setInterval(() => { if ($("tab-backtest").classList.contains("active")) refreshGh(); }, 30000);

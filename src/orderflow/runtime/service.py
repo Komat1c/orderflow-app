@@ -42,8 +42,9 @@ from orderflow.modules.absorption import IcebergDetector
 from orderflow.modules.gex import GexResult, compute_gex
 from orderflow.modules.scoring import TradeSignal, log_decision, score_setup
 from orderflow.pipeline.replay import HistoryBuilder, ScanResult, scan_and_analyze
-from orderflow.runtime.feeds import BinanceFeed, BybitFeed, Feed, SyntheticFeed
 from orderflow.runtime.arena import StrategyArena
+from orderflow.runtime.feeds import BinanceFeed, BybitFeed, Feed, SyntheticFeed
+from orderflow.runtime.github_backtest import GitHubBacktests
 from orderflow.runtime.notifier import TelegramNotifier
 from orderflow.runtime.screener import ScreenResult, screen
 
@@ -131,6 +132,7 @@ class Runtime:
         self.arena: StrategyArena | None = None
         self.candle_cache_path: Path | None = None
         self.multi_strategy_live_override: bool | None = None
+        self.github: GitHubBacktests | None = None  # created on first use (api.gh_client)
         self.fast_start_override: bool | None = None
         self.paper: PaperBroker | None = None
         self.started: datetime | None = None
@@ -199,7 +201,7 @@ class Runtime:
             cp = self.data_path(cache_rel)
             if cp:
                 self.candle_cache_path = Path(cp)
-                setattr(self.feed, 'candle_cache_path', self.candle_cache_path)
+                self.feed.candle_cache_path = self.candle_cache_path
         self.instruments = await self.feed.load_instruments()
         store_path = self.data_path(self.s.execution.store_path) or ":memory:"
         store = StateStore(store_path)
