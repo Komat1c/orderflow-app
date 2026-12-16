@@ -92,7 +92,9 @@ jobs:
             data/aggTrades/compact
             data/bybit/compact
           key: compact-${{ inputs.source || 'binance' }}-${{ github.run_id }}-${{ strategy.job-index }}
-          restore-keys: compact-${{ inputs.source || 'binance' }}-
+          restore-keys: |
+            compact-${{ inputs.source || 'binance' }}-
+            aggtrades-compact-
 
       - name: Fetch app recordings and demo trades
         run: bash .github/scripts/fetch-app-data.sh
@@ -149,23 +151,38 @@ jobs:
           test -f "$out/README.md"
           echo "OUT=$out" >> "$GITHUB_ENV"
 
+      # Another run may have pushed (and rewritten reports/LATEST.md) meanwhile: start every
+      # attempt from the remote's latest commit, put the report back and rebuild LATEST.md,
+      # so two runs finishing together never conflict.
       - name: Commit report
         run: |
           git config user.name "Orderflow Backtest"
           git config user.email "orderflow-builder@users.noreply.github.com"
-          cp "$OUT/README.md" reports/LATEST.md
           d="$(basename "$OUT")"
-          sed -i -e "s#](equity.svg)#](${d}/equity.svg)#" -e "s#](account.svg)#](${d}/account.svg)#" \
-                 -e "s#](\([a-z0-9_]*\)/README.md)#](${d}/\1/README.md)#g" \
-                 -e "s#](reconcile.md)#](${d}/reconcile.md)#g" reports/LATEST.md
-          git add reports
-          git commit -m "Backtest report $(basename "$OUT") [skip ci]"
+          rm -rf /tmp/report && cp -r "$OUT" /tmp/report
           pushed=false
-          for i in 1 2 3 4 5; do
-            if git pull --rebase && git push; then pushed=true; break; fi
-            sleep $((i * 5))
+          for i in 1 2 3 4 5 6; do
+            git fetch -q origin "$GITHUB_REF_NAME"
+            git reset -q --hard FETCH_HEAD
+            rm -rf "$OUT" && mkdir -p reports && cp -r /tmp/report "$OUT"
+            cp "$OUT/README.md" reports/LATEST.md
+            sed -i -e "s#](equity.svg)#](${d}/equity.svg)#" -e "s#](account.svg)#](${d}/account.svg)#" \
+                   -e "s#](\([a-z0-9_]*\)/README.md)#](${d}/\1/README.md)#g" \
+                   -e "s#](reconcile.md)#](${d}/reconcile.md)#g" reports/LATEST.md
+            git add reports
+            git commit -q -m "Backtest report ${d} [skip ci]"
+            if git push -q origin "HEAD:$GITHUB_REF_NAME"; then pushed=true; break; fi
+            sleep $((i * 7))
           done
           $pushed
+
+      # Keep the report downloadable even if it could not be pushed.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: report
+          path: reports/
+          retention-days: 14
 
       - if: failure()
         run: tail -n 80 backtest.log > log-tail.txt 2>/dev/null || echo "no log" > log-tail.txt
@@ -206,6 +223,11 @@ jobs:
           } > "$f"
           git config user.name "Orderflow Backtest"
           git config user.email "orderflow-builder@users.noreply.github.com"
-          git add "$f"
-          git commit -m "Backtest run ${{ github.run_number }} failed [skip ci]"
-          for i in 1 2 3; do git pull --rebase && git push && break; sleep 5; done
+          cp "$f" /tmp/note.md
+          for i in 1 2 3 4; do
+            git fetch -q origin "$GITHUB_REF_NAME" && git reset -q --hard FETCH_HEAD
+            mkdir -p reports/_failed && cp /tmp/note.md "$f"
+            git add "$f" && git commit -q -m "Backtest run ${{ github.run_number }} failed [skip ci]"
+            git push -q origin "HEAD:$GITHUB_REF_NAME" && break
+            sleep $((i * 7))
+          done
