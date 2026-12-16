@@ -18,6 +18,7 @@ Endpoints
   GET  /api/gh/report?name=   one report (Markdown + equity curve)
   POST /api/gh/run            start a real-data backtest on GitHub
   POST /api/gh/democheck      send the bot's closed trades for a demo-vs-backtest check
+  POST /api/gh/search         start the strategy search on GitHub
   GET  /api/recording         icebergs/GEX recorded for backtests; POST .../upload uploads now
   GET  /api/diagnostics       recent warnings/errors and the diagnostics exports
   POST /api/diagnostics/export   build a diagnostics zip (secrets removed)
@@ -543,6 +544,14 @@ class Api:
                 str(payload.get("profile") or "standard"), gh_profiles(rt), gh_account(rt),
                 str(payload.get("source") or "") or None,
             ))  # fmt: skip
+        if parts == ["gh", "search"]:
+            raw_budget = payload.get("budget")
+            try:
+                budget = int(raw_budget) if raw_budget not in (None, "") else None
+            except (TypeError, ValueError):
+                return bad("budget must be an integer")
+            cfg_name = str(payload.get("config") or "orderflow")
+            return await gh_call(lambda: gh_client(rt).start_search(cfg_name, budget))
         if parts == ["gh", "democheck"]:
             from orderflow.runtime import demo_check
 

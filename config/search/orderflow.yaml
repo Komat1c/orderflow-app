@@ -1,0 +1,125 @@
+# Strategy search: order-flow setups recorded from Bybit trades (python -m orderflow.search).
+# Every threshold of the funnel, the cost model and the search space is here.
+
+seed: 42
+
+data:
+  symbols: [BTCUSDT, ETHUSDT]   # the recording's universe (setups-v1: 2023-01-01 to 2025-12-31)
+  market: crypto perpetuals (Bybit USDT linear)
+  bar_seconds: 15               # price-path resolution of the recording
+  gap_seconds: 900              # no trade for 15 min = a hole in the data
+  gap_block_seconds: 14400      # no new entries for 4 h after a hole
+  # vetoes under the bot's own rules that make a setup structurally invalid for any family
+  structural_vetoes: ["below the low", "acceptance below"]
+
+costs:
+  maker: 0.0002                 # 0.02 %
+  taker: 0.00055                # 0.055 %
+  half_spread: 0.0001           # 0.01 %
+  base_slippage: 0.0003         # 0.03 %, scaled by volatility:
+  vol_slope_k: 0.5              #   slip = base * (1 + k * max(0, atr / median_atr - 1))
+  funding_enabled: true
+  funding_rate_8h: 0.0001       # configured (no funding history recorded): 0.01 % per 8 h, longs pay
+
+risk:
+  start_equity: 25000
+  risk_pct: 0.5                 # per trade (fixed fraction of equity)
+  sizing: fixed_fractional      # or vol_target (inverse ATR, 0.25x-4x)
+  max_leverage: 3               # shared margin across open positions
+  max_liquidity_share: 0.01     # notional <= 1 % of the traded value in the hour before
+  max_open: 3
+  max_trades_per_day: 6
+  daily_loss_pct: 2
+  cooldown_minutes: 60
+  clusters: {majors: [BTCUSDT, ETHUSDT]}
+  cluster_slots: 2
+  cluster_notional_pct: null    # % of equity per cluster (null = slots only)
+
+funnel:
+  holdout_fraction: 0.18        # locked vault: the most recent 18 % (about Jul-Dec 2025)
+  folds: 5
+  fold_mode: anchored           # anchored | rolling
+  min_train_days: 240
+  embargo_days: 3
+  budget_per_family: 2000       # trials per family, split evenly over the folds
+  explore_fraction: 0.4         # Latin hypercube share; the rest is TPE refinement
+  explore_method: lhs           # lhs | random | grid
+  refine_method: tpe            # tpe | none
+  grid_points: 3                # per numeric range, for explore_method: grid
+  stage2_top_fraction: 0.05     # top 5 % of each fold's trials go out of sample
+  stage3_top: 25
+  min_train_trades: 40          # stage-1 pruning
+  min_oos_trades: 100           # hard disqualifiers from here on
+  max_dd_pct: 15
+  max_decay: 0.5                # out-of-sample expectancy must keep >= 50 % of in-sample
+  plateau_steps: [-0.2, -0.1, 0.1, 0.2]
+  plateau_min_score: 0.6
+  cost_stress: [1.5, 2.0]
+  stress_must_survive: 1.5      # negative expectancy at 1.5x costs disqualifies
+  mc_runs: 1000
+  mc_drop_top: 0.05
+  diversity_max_corr: 0.70
+
+composite:                      # out-of-sample score, weights sum to 1
+  sortino_calmar: 0.25
+  dsr: 0.25
+  consistency: 0.20
+  plateau: 0.15
+  expectancy_pf: 0.15
+
+families:                       # 4-7 tunables each (orderflow.search.strategies)
+  sweep_reclaim:
+    params:
+      min_score: {low: 0.2, high: 0.8}
+      min_ext_below_atr: {low: 0.0, high: 0.6}
+      stop_buffer_atr: {low: 0.05, high: 0.6}
+      target_r: {low: 0.8, high: 4.0}
+      max_hold_h: {type: int, low: 4, high: 96}
+      atr_pct_max: {low: 0.3, high: 1.0}
+  confirmed_turn:
+    params:
+      confirm: {choices: [15m, 30m, 1h, 4h]}
+      min_score: {low: 0.2, high: 0.8}
+      stop_buffer_atr: {low: 0.05, high: 0.6}
+      target_r: {low: 0.8, high: 4.0}
+      trail_atr: {low: 0.0, high: 3.0}
+    fixed: {max_hold_h: 72}
+  absorption:
+    params:
+      min_absorption: {low: 0.25, high: 1.0}
+      min_score: {low: 0.2, high: 0.8}
+      stop_buffer_atr: {low: 0.05, high: 0.6}
+      target_r: {low: 0.8, high: 4.0}
+      hour_start: {type: int, low: 0, high: 23}
+      hour_len: {type: int, low: 4, high: 24}
+    fixed: {max_hold_h: 72}
+  value_reclaim:
+    params:
+      min_value_reclaim: {low: 0.3, high: 1.0}
+      min_score: {low: 0.2, high: 0.8}
+      stop_buffer_atr: {low: 0.05, high: 0.6}
+      target_r: {low: 0.8, high: 4.0}
+      breakeven_r: {low: 0.0, high: 2.0}
+    fixed: {max_hold_h: 72}
+  maker_reversal:
+    params:
+      limit_offset_atr: {low: 0.0, high: 0.3}
+      expiry_bars: {type: int, low: 2, high: 40}
+      min_score: {low: 0.2, high: 0.8}
+      stop_buffer_atr: {low: 0.05, high: 0.6}
+      target_r: {low: 0.8, high: 4.0}
+    fixed: {max_hold_h: 72}
+  trend_aligned:
+    params:
+      trend_tf: {choices: [4h, 1d]}
+      trend_lookback: {type: int, low: 5, high: 40}
+      min_trend_er: {low: 0.0, high: 0.6}
+      min_score: {low: 0.2, high: 0.8}
+      stop_buffer_atr: {low: 0.05, high: 0.6}
+      target_r: {low: 0.8, high: 4.0}
+    fixed: {max_hold_h: 72}
+
+calibration:                    # the bar simulator vs the tick simulator (standard strategy)
+  taker: 0.0005
+  maker: 0.0002
+  breakeven_after_targets: 1

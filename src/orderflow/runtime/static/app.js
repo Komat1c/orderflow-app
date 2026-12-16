@@ -799,6 +799,16 @@ $("ghRunBtn").addEventListener("click", async () => {
   finally { $("ghRunBtn").disabled = false; }
 });
 $("ghRefresh").addEventListener("click", refreshGh);
+$("srBtn").addEventListener("click", async () => {
+  $("srBtn").disabled = true;
+  try {
+    const b = $("srBudget").value;
+    await api("gh/search", "POST", { config: "orderflow", budget: b ? Number(b) : null });
+    toast("Strategy search started. It shows up under Runs, then Reports.");
+    setTimeout(refreshGh, 5000);
+  } catch (e) { toast(e.message); }
+  finally { $("srBtn").disabled = false; }
+});
 $("dcBtn").addEventListener("click", async () => {
   $("dcBtn").disabled = true;
   try {

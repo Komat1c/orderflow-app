@@ -744,6 +744,8 @@ class GitHubSettings(BaseModel):
     api_version: str = "2022-11-28"
     default_repo: str = ""
     workflow: str = "backtest.yml"
+    search_workflow: str = "search.yml"  # strategy search (orderflow.search)
+    search_dataset: str = "setups-v1"  # release holding the recorded setups
     ref: str = "main"
     reports_dir: str = "reports"
     timeout_s: Positive = 20.0

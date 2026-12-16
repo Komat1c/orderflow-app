@@ -40,7 +40,7 @@ SETUP_COLUMNS = (
     "day_type", "state", "behavior", "location", "reclaimed_val", "absorption",
     *(f"c_{k}" for k in SCORE_COMPONENTS), "score", "coverage",
     "entry", "stop", "stop_basis", "risk", "rr", "targets", "vetoes", "turn15", "turn30", "turn60", "turn240",
-)  # fmt: skip
+)
 TICKSIM_COLUMNS = ("signal_ts", "entry_ts", "exit_ts", "entry", "stop", "r", "exit_reason")
 
 
@@ -91,7 +91,7 @@ class SetupRecorder:
             sig.entry, sig.stop, sig.stop_basis or "", sig.risk, sig.rr, targets,
             " | ".join(sig.vetoes),
             *(turn_confirmed(result, iv)[0] for iv in ("15m", "30m", "1h", "4h")),
-        ]  # fmt: skip
+        ]
         self.rows.append([_f(x) for x in row])
 
     def write(self, path: Path) -> None:

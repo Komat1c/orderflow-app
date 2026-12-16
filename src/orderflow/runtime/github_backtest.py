@@ -29,6 +29,7 @@ _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _SYMBOL_RE = re.compile(r"^[A-Z0-9]{3,20}$")
 # a report folder, or one strategy's report inside an all-strategies run ("run/strategy")
 _REPORT_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*(/[a-z0-9_]+)?$")
+_STAMPED_RE = re.compile(r"^\d{8}-\d{4}-")  # report folders start with their UTC time
 _ACCOUNT_RE = re.compile(r"^\d+(\.\d+)?(,\d+(\.\d+)?){2,3}$")
 ALL_STRATEGIES = "all"
 REPORT_IMAGES = ("equity.svg", "account.svg")
@@ -134,12 +135,19 @@ class GitHubBacktests:
     # ------------------------------------------------------------------ read state
 
     async def runs(self) -> list[dict[str, Any]]:
-        resp = await self._call(
-            "GET", f"/actions/workflows/{self.cfg.workflow}/runs",
-            params={"per_page": self.cfg.runs_listed},
-        )  # fmt: skip
+        """Recent backtest and strategy-search runs, newest first."""
+        found: list[dict[str, Any]] = []
+        for wf in (self.cfg.workflow, self.cfg.search_workflow):
+            resp = await self._call(
+                "GET", f"/actions/workflows/{wf}/runs",
+                params={"per_page": self.cfg.runs_listed}, allow_404=True,
+            )  # fmt: skip
+            if resp.status_code == 404:
+                continue
+            found += resp.json().get("workflow_runs", [])
+        found.sort(key=lambda r: r.get("created_at") or "", reverse=True)
         out = []
-        for r in resp.json().get("workflow_runs", []):
+        for r in found[: self.cfg.runs_listed]:
             out.append({
                 "id": r.get("id"), "number": r.get("run_number"),
                 "title": r.get("display_title") or r.get("name"),
@@ -154,8 +162,26 @@ class GitHubBacktests:
         resp = await self._call(
             "GET", f"/contents/{self.cfg.reports_dir}", params={"ref": self.cfg.ref}
         )
-        names = [e["name"] for e in resp.json() if e.get("type") == "dir"]
+        names = [
+            e["name"] for e in resp.json()
+            if e.get("type") == "dir" and _STAMPED_RE.match(e.get("name", ""))
+        ]  # fmt: skip
         return sorted(names, reverse=True)[: self.cfg.reports_listed]
+
+    async def start_search(self, config: str, budget: int | None) -> dict[str, Any]:
+        """The strategy search on the recorded dataset (Strategy search workflow)."""
+        if not re.match(r"^[a-z0-9_]+$", config):
+            raise GitHubError("Bad search config name.")
+        if budget is not None and not 10 <= budget <= 20_000:
+            raise GitHubError("Budget must be 10 to 20,000 trials per family.")
+        inputs = {"mode": "search", "config": config, "dataset": self.cfg.search_dataset}
+        if budget is not None:
+            inputs["budget"] = str(budget)
+        await self._call(
+            "POST", f"/actions/workflows/{self.cfg.search_workflow}/dispatches",
+            json={"ref": self.cfg.ref, "inputs": inputs},
+        )  # fmt: skip
+        return {"started": True, "inputs": inputs}
 
     async def report(self, name: str) -> dict[str, Any]:
         if not _REPORT_RE.match(name) or ".." in name:

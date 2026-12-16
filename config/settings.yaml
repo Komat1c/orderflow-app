@@ -381,6 +381,8 @@ github:
   api_version: "2022-11-28"
   default_repo: ""                     # used when GITHUB_REPO is not set
   workflow: backtest.yml
+  search_workflow: search.yml        # strategy search (record once, then search)
+  search_dataset: setups-v1           # release with the recorded setups
   ref: main
   reports_dir: reports
   timeout_s: 20

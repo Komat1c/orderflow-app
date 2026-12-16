@@ -228,7 +228,7 @@ def _run_symbol(job: Job) -> Part:
     stream: Iterable[Trade] = counted
     setups = bars = None
     if job.record_dir:
-        from orderflow.search.record import BarRecorder, SetupRecorder
+        from orderflow.search.data.record import BarRecorder, SetupRecorder
 
         setups = SetupRecorder(settings)
         bars = BarRecorder(counted, evaluate_from, inst.tick_size,
@@ -239,7 +239,7 @@ def _run_symbol(job: Job) -> Part:
         evaluate_until=until, stats=stats, on_scan=setups,
     )  # fmt: skip
     if job.record_dir and setups is not None and bars is not None:
-        from orderflow.search.record import TICKSIM_COLUMNS, ticksim_rows, write_csv
+        from orderflow.search.data.record import TICKSIM_COLUMNS, ticksim_rows, write_csv
 
         d = Path(job.record_dir)
         tag = f"{inst.symbol}-{job.first}"

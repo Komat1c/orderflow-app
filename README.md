@@ -107,6 +107,29 @@ What the backtest cannot see: order-book history (so no iceberg confirmation) an
 GEX history (the gamma component is left out and its weight redistributed). Both are used live;
 the app records them, and backtests of recorded days include them.
 
+**Strategy search** (`python -m orderflow.search`, Backtest tab → Strategy search): a
+discovery and parameter-optimization engine on recorded order-flow setups.
+
+1. *Record once* (Actions → Strategy search → mode `record`): one tick replay of BTC and ETH
+   (2023–2025, Bybit trades) saves every setup the scanner saw (all score components, sweep,
+   auction context, turn confirmations, the bot's own stop/targets), 15-second price paths with
+   traded value, and the tick simulator's results; stored as assets of the `setups-v1` release.
+2. *Search* (mode `search`): six strategy families (sweep reclaim, confirmed turn, absorption,
+   value reclaim, maker reversal, trend aligned; 4–7 tunables each, ranges in
+   `config/search/orderflow.yaml`) go through a three-stage funnel: Latin hypercube + Optuna TPE
+   inside each walk-forward training window (statistics fitted there only, embargo, purge),
+   frozen out-of-sample portfolio validation (shared equity and margin, funding, correlated
+   cluster caps, Deflated Sharpe Ratio over every trial), then plateau, 1.5x/2x cost and 1-bar
+   delay stress, Monte Carlo, regime attribution, a correlation filter and ONE evaluation on the
+   locked holdout vault (the most recent 18 %, logged in `reports/search/vault_audit.json`).
+   Outputs: `trials.csv`/`.parquet`, `leaderboard.json`, the report, `survivors/*.json`.
+
+Execution is conservative: entries on the bar after the signal, taker fills pay half-spread and
+volatility-scaled slippage, post-only limits fill only when traded through, stop before target
+inside a bar. `tests/search` holds the look-ahead mutation tests (search and replay), hand-checked
+accounting tests and the zero-edge null test; `--synthetic SEED` runs the whole funnel on
+bundled synthetic data (`--edge` plants an edge as a positive control).
+
 **Demo vs backtest** (Backtest tab): the app sends its closed trades of the last days and
 GitHub replays the same coins, days and strategies on Bybit's trades with the app's own
 settings, then matches them trade by trade (entry price, exit, R). A systematic gap shows
