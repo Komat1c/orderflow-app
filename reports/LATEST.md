@@ -1,42 +1,10 @@
 # Strategy search · BTCUSDT, ETHUSDT
 
-**Data:** 2023-01-18 → 2026-01-01 · **Development:** 2023-01-18 → 2025-06-20 · **Locked holdout vault:** 2025-06-20 → 2026-01-01 · **Generated:** 2026-12-16 11:43 UTC · config `e4a89b4486ce`
+**Data:** 2023-01-18 → 2026-01-01 · **Development:** 2023-01-18 → 2025-06-20 · **Locked holdout vault:** 2025-06-20 → 2026-01-01 · **Generated:** 2026-12-16 11:55 UTC · config `1c8b7adb7425`
 
-## Verdict: 1 candidate(s) survived validation but FAILED the locked holdout vault: do not trade them.
+## Verdict: NO STRATEGY SURVIVED: nothing found that holds up out of sample.
 
-12,000 parameter sets tried across 6 families (5 walk-forward folds, 3-day embargo). 374 went out of sample, 7 reached the robustness stage, 1 survived it, 0 passed the holdout vault.
-
-The holdout vault was evaluated once, by this run (logged in the vault audit).
-
-## Survivors
-
-| Strategy | Score | IS exp (R) | OOS trades | OOS exp (R) | OOS PF | OOS max DD % | DSR | Plateau | MC 95% DD % | Holdout trades | Holdout exp (R) | Holdout |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| confirmed_turn-a122da2aa4-f0 | 0.45 | 0.26 | 103 | 0.19 | 1.50 | 3.6 | 0.09 | 0.67 | 5.0 | 46 | -0.18 | FAIL |
-
-
-### confirmed_turn-a122da2aa4-f0
-
-```json
-{
- "confirm": "30m",
- "min_score": 0.5126929976395057,
- "stop_buffer_atr": 0.3811051446654294,
- "target_r": 1.5275159660924031,
- "trail_atr": 2.5890607582099054
-}
-```
-
-Regimes (out of sample):
-
-| Regime | trades | net_return_pct | win_rate | max_dd_pct |
-|---|---|---|---|---|
-| trending | 56 | 10.14 | 0.66 | 2.64 |
-| ranging | 47 | -0.14 | 0.43 | 5.95 |
-| high_vol | 95 | 8.60 | 0.56 | 3.61 |
-| low_vol | 8 | 1.41 | 0.50 | 0.73 |
-
-Stress: cost x1.5: 0.17R, cost x2: 0.15R, entry delay 1 bar: 0.19R
+4,000 parameter sets tried across 2 families (5 walk-forward folds, 3-day embargo). 114 went out of sample, 0 reached the robustness stage, 0 survived it, 0 passed the holdout vault.
 
 ## Walk-forward procedure (each fold's best training trial on its next window)
 
@@ -44,41 +12,36 @@ If optimizing on the past and trading the next period worked, these would be pos
 
 | Family | OOS trades | Expectancy (R) | Win rate | Net % | Max DD % | Profitable folds |
 |---|---|---|---|---|---|---|
-| sweep_reclaim | 44 | -0.02 | 0.41 | -0.6 | 5.9 | 3/5 |
-| confirmed_turn | 163 | -0.07 | 0.45 | -6.1 | 12.2 | 2/5 |
-| absorption | 62 | -0.29 | 0.32 | -8.6 | 11.0 | 1/5 |
-| value_reclaim | 80 | -0.04 | 0.44 | -1.9 | 7.2 | 1/5 |
-| maker_reversal | 91 | -0.38 | 0.32 | -16.0 | 16.1 | 0/5 |
-| trend_aligned | 87 | -0.01 | 0.44 | -0.4 | 6.1 | 3/5 |
+| vwap_stretch | 142 | -0.05 | 0.63 | -3.4 | 5.8 | 1/5 |
+| range_trade | 132 | -0.02 | 0.39 | -2.1 | 11.8 | 2/5 |
 
 
 ## Best candidates out of sample (before the robustness stage)
 
 | Candidate | IS trades | IS exp | OOS trades | OOS exp | OOS DD % | DSR | Consistency | Rejected |
 |---|---|---|---|---|---|---|---|---|
-| trend_aligned-f514fc0c34-f4 | 43 | 0.21 | 9 | 0.93 | 0.5 | 0.92 | 1.00 | fewer than 100 out-of-sample trades |
-| absorption-fdc9d36b27-f4 | 41 | 0.20 | 10 | 1.00 | 0.5 | 0.86 | 1.00 | fewer than 100 out-of-sample trades |
-| absorption-06b60a9faf-f4 | 41 | 0.20 | 11 | 0.82 | 1.1 | 0.70 | 1.00 | fewer than 100 out-of-sample trades |
-| absorption-cf6647e927-f4 | 41 | 0.22 | 11 | 0.80 | 1.1 | 0.70 | 1.00 | fewer than 100 out-of-sample trades |
-| absorption-34d7c90983-f4 | 41 | 0.18 | 11 | 0.82 | 1.1 | 0.70 | 1.00 | fewer than 100 out-of-sample trades |
-| absorption-b3a148bfaf-f4 | 41 | 0.20 | 11 | 0.81 | 1.1 | 0.70 | 1.00 | fewer than 100 out-of-sample trades |
-| absorption-a60d613469-f4 | 41 | 0.18 | 11 | 0.80 | 1.1 | 0.70 | 1.00 | fewer than 100 out-of-sample trades |
-| value_reclaim-f500062a9d-f4 | 41 | 0.14 | 6 | 0.63 | 0.1 | 0.63 | 1.00 | fewer than 100 out-of-sample trades |
-| trend_aligned-2116ed45cd-f4 | 43 | 0.18 | 6 | 0.76 | 0.3 | 0.44 | 1.00 | fewer than 100 out-of-sample trades |
-| trend_aligned-14fef12e9e-f4 | 50 | 0.24 | 7 | 0.59 | 0.5 | 0.41 | 1.00 | fewer than 100 out-of-sample trades |
+| vwap_stretch-d54c2ee9bf-f4 | 47 | 0.31 | 15 | 0.18 | 0.5 | 0.94 | 1.00 | fewer than 100 out-of-sample trades |
+| vwap_stretch-c599e510ed-f4 | 43 | 0.31 | 13 | 0.17 | 0.5 | 0.75 | 1.00 | fewer than 100 out-of-sample trades |
+| vwap_stretch-ed7e80f5c4-f4 | 43 | 0.33 | 13 | 0.20 | 0.5 | 0.73 | 1.00 | fewer than 100 out-of-sample trades |
+| vwap_stretch-74d9e09503-f4 | 49 | 0.30 | 14 | 0.15 | 0.5 | 0.74 | 1.00 | fewer than 100 out-of-sample trades |
+| vwap_stretch-0668bb9cbc-f4 | 40 | 0.32 | 12 | 0.19 | 0.5 | 0.56 | 1.00 | fewer than 100 out-of-sample trades |
+| vwap_stretch-74e029e0cc-f4 | 48 | 0.31 | 17 | 0.15 | 1.0 | 0.52 | 1.00 | fewer than 100 out-of-sample trades |
+| vwap_stretch-07fc83ca49-f4 | 46 | 0.31 | 15 | 0.13 | 1.0 | 0.45 | 1.00 | fewer than 100 out-of-sample trades |
+| vwap_stretch-ed3ebec059-f4 | 46 | 0.32 | 13 | 0.09 | 0.7 | 0.35 | 1.00 | fewer than 100 out-of-sample trades |
+| vwap_stretch-6cd4576e85-f4 | 47 | 0.31 | 14 | 0.07 | 0.8 | 0.31 | 1.00 | fewer than 100 out-of-sample trades |
+| vwap_stretch-eb2309bc11-f4 | 47 | 0.31 | 14 | 0.06 | 0.8 | 0.30 | 1.00 | fewer than 100 out-of-sample trades |
 
 
 ## Rejection summary
 
 | Stage | Reason | Count |
 |---|---|---|
-| 1 (training) | too few training trades | 2976 |
-| 1 (training) | negative expectancy after fees | 1502 |
-| 1 (training) | training drawdown cap | 306 |
-| 2-3 (out of sample) | fewer than 100 out-of-sample trades | 296 |
-| 2-3 (out of sample) | in-sample to out-of-sample decay above 50% | 56 |
-| 2-3 (out of sample) | out-of-sample drawdown above 15% | 15 |
-| 2-3 (out of sample) | clone of confirmed_turn-a122da2aa4-f0 (daily returns correlated > 0.70) | 6 |
+| 1 (training) | negative expectancy after fees | 921 |
+| 1 (training) | too few training trades | 681 |
+| 1 (training) | training drawdown cap | 196 |
+| 2-3 (out of sample) | fewer than 100 out-of-sample trades | 91 |
+| 2-3 (out of sample) | in-sample to out-of-sample decay above 50% | 19 |
+| 2-3 (out of sample) | out-of-sample drawdown above 15% | 4 |
 
 
 ## Folds
@@ -118,4 +81,4 @@ The same standard-strategy setups simulated on the recorded 15-second bars and t
 - Funnel: 2000 trials per family (lhs exploration then tpe), top 5% out of sample, top 25 stress-tested. Hard disqualifiers: OOS drawdown > 15%, < 100 OOS trades, decay > 50%, negative at 1.5x costs, plateau or Monte Carlo failure.
 - Composite: 0.25 x sortino_calmar, 0.25 x dsr, 0.2 x consistency, 0.15 x plateau, 0.15 x expectancy_pf.
 
-Files: [trials.csv](20261216-1140-search-orderflow/trials.csv), [leaderboard.json](20261216-1140-search-orderflow/leaderboard.json).
+Files: [trials.csv](20261216-1153-search-mean_reversion/trials.csv), [leaderboard.json](20261216-1153-search-mean_reversion/leaderboard.json).
