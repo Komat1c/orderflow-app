@@ -267,21 +267,35 @@ def test_is_bot_close_falls_back_to_bot_trade_times() -> None:
     assert not is_bot_close(rec(None, "ETHUSDT"), bot, w)  # that bot trade never closed
 
 
-def test_paper_only_strategies_never_route_to_a_live_account(
+def test_untested_strategies_trade_demo_but_never_real_money(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from types import SimpleNamespace
 
     from orderflow.core.config import LIVE_ENV_FLAG, Mode, load_settings
-
-    monkeypatch.setenv(LIVE_ENV_FLAG, "yes")
+    from orderflow.core.models import Venue
     from orderflow.runtime.service import Runtime
 
     from .conftest import CONFIG_PATH
 
+    monkeypatch.setenv(LIVE_ENV_FLAG, "yes")
     base = load_settings(CONFIG_PATH)
-    live = base.model_copy(update={"app": base.app.model_copy(update={"mode": Mode.LIVE})})
-    paper_only = load_settings(CONFIG_PATH, CONFIG_PATH.parent / "profiles" / "absorption.yaml")
-    assert Runtime._may_route(SimpleNamespace(s=live), base)  # type: ignore[arg-type]
-    assert not Runtime._may_route(SimpleNamespace(s=live), paper_only)  # type: ignore[arg-type]
-    assert Runtime._may_route(SimpleNamespace(s=base), paper_only)  # type: ignore[arg-type]  # paper
+    untested = load_settings(CONFIG_PATH, CONFIG_PATH.parent / "profiles" / "absorption.yaml")
+
+    def runtime(testnet: bool, demo: bool) -> Any:
+        ex = base.execution
+        bybit = ex.bybit.model_copy(update={"use_testnet": testnet, "use_demo_trading": demo})
+        s = base.model_copy(update={
+            "app": base.app.model_copy(update={"mode": Mode.LIVE}),
+            "execution": ex.model_copy(update={"bybit": bybit}),
+        })  # fmt: skip
+        rt = SimpleNamespace(s=s, venue=Venue.BYBIT_LINEAR)
+        rt.practice_account = lambda: Runtime.practice_account(rt)  # type: ignore[arg-type]
+        return rt
+
+    demo, real = runtime(False, True), runtime(False, False)
+    assert Runtime._may_route(demo, untested) and Runtime._may_route(runtime(True, False), untested)
+    assert not Runtime._may_route(real, untested)  # real money: tested strategies only
+    assert Runtime._may_route(real, base)
+    paper = SimpleNamespace(s=base, venue=Venue.BYBIT_LINEAR)
+    assert Runtime._may_route(paper, untested)  # type: ignore[arg-type]

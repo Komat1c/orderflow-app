@@ -664,7 +664,8 @@ class RuntimeSettings(_Strict):
     fast_start_from_cache: bool = False
     arena_enabled: bool = True
     multi_strategy_live: bool = True
-    # False = this strategy only ever trades its paper shadow (profiles set it per strategy)
+    # False = this strategy may trade paper, demo and testnet accounts but never real money
+    # (strategy profiles set it; a real-money account only takes tested strategies)
     live_eligible: bool = True
     arena_strategies: list[str] | None = None
     arena_starting_balance: Positive = 10000.0

@@ -45,11 +45,11 @@ STRATEGY_LABELS: dict[str, str] = {
     "conservative": "Conservative",
     "active_reversal": "Active Reversal",
     "fast_test": "Fast Test",
-    "absorption": "Absorption (paper)",
-    "exhaustion": "Exhaustion (paper)",
-    "delta_divergence": "Delta Divergence (paper)",
-    "value_reclaim": "Value Reclaim (paper)",
-    "gamma_support": "Gamma Support (paper)",
+    "absorption": "Absorption (demo)",
+    "exhaustion": "Exhaustion (demo)",
+    "delta_divergence": "Delta Divergence (demo)",
+    "value_reclaim": "Value Reclaim (demo)",
+    "gamma_support": "Gamma Support (demo)",
 }
 
 

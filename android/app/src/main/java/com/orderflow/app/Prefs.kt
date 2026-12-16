@@ -137,11 +137,11 @@ object Prefs {
         "conservative" -> "Conservative (strict R:R)"
         "active_reversal" -> "Active reversal"
         "fast_test" -> "Fast test (demo/paper)"
-        "absorption" -> "Absorption at the low (paper only)"
-        "exhaustion" -> "Exhaustion at the low (paper only)"
-        "delta_divergence" -> "Delta divergence (paper only)"
-        "value_reclaim" -> "Value reclaim (paper only)"
-        "gamma_support" -> "Gamma support, BTC/ETH (paper only)"
+        "absorption" -> "Absorption at the low (no real money)"
+        "exhaustion" -> "Exhaustion at the low (no real money)"
+        "delta_divergence" -> "Delta divergence (no real money)"
+        "value_reclaim" -> "Value reclaim (no real money)"
+        "gamma_support" -> "Gamma support, BTC/ETH (no real money)"
         else -> name.replace('_', ' ').replaceFirstChar { it.uppercase() }
     }
 

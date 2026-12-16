@@ -1,6 +1,6 @@
 # Delta divergence: price made a lower low but cumulative delta made a higher low (bullish CVD divergence).
-# Hypothesis, not tested yet. PAPER ONLY: never trades a live or demo account
-# (runtime.live_eligible: false), whatever the multi-strategy setting.
+# Hypothesis, not tested yet. Trades paper, demo and testnet accounts only: never real
+# money (runtime.live_eligible: false), whatever the multi-strategy setting.
 # Selection is by the required evidence; the score floor is the study floor (0.3)
 # because the combined score has not predicted outcomes in the real-data backtests.
 runtime:

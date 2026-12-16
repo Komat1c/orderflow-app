@@ -358,10 +358,19 @@ class Runtime:
                 sym, signal, strategy=self.s.runtime.strategy, strategy_settings=self.s
             )
 
+    def practice_account(self) -> bool:
+        """Live mode on an exchange's demo or testnet account (fake money)."""
+        ex = self.s.execution
+        if self.venue is Venue.BYBIT_LINEAR:
+            return ex.bybit.use_testnet or ex.bybit.use_demo_trading
+        return ex.binance.use_testnet
+
     def _may_route(self, strategy_settings: Settings) -> bool:
-        """Paper-only strategies (``runtime.live_eligible: false``) never reach a live or demo
-        account; they keep trading in their own paper shadow in the arena."""
-        return self.s.app.mode is not Mode.LIVE or strategy_settings.runtime.live_eligible
+        """Untested strategies (``runtime.live_eligible: false``) may trade paper, demo and
+        testnet accounts, never real money; there they keep only their paper shadow."""
+        if self.s.app.mode is not Mode.LIVE or strategy_settings.runtime.live_eligible:
+            return True
+        return self.practice_account()
 
     async def _on_accepted(
         self,
