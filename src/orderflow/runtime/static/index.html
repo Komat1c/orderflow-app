@@ -106,7 +106,7 @@
         <div class="form-row"><input id="ghStart" type="date" title="First day"><input id="ghEnd" type="date" title="Last day"></div>
         <div class="row gap" style="margin-top:10px"><button id="ghRunBtn" class="primary small-btn">Run on GitHub</button><button id="ghRefresh" class="small-btn">Refresh</button></div>
         <h3 class="sub-h">Strategy search</h3>
-        <p class="small muted">Tries thousands of order-flow strategy settings on the recorded BTC and ETH data (2023–2025, Bybit trades), with walk-forward testing, stress tests and a locked final test period. Takes about 20–60 minutes on GitHub. The report lists only strategies that hold up, or explains why none did.</p>
+        <p class="small muted">Tries thousands of order-flow strategy settings on the recorded BTC and ETH data (2023–2025, Bybit trades), with walk-forward testing, stress tests and a locked final test period. Takes about 10–30 minutes on GitHub. The report lists only strategies that hold up, or explains why none did.</p>
         <div class="row gap"><input id="srBudget" type="number" min="10" max="20000" placeholder="trials" title="Trials per strategy family (empty = 2,000)" style="width:84px"><button id="srBtn" class="small-btn">Run strategy search</button></div>
         <h3 class="sub-h">Demo vs backtest</h3>
         <p class="small muted">Sends the bot's closed trades from the last days and replays the same coins, days and strategies on Bybit's own trades, then compares them trade by trade: entry price, exit and result. Shows whether the backtest is too optimistic. Today is checked tomorrow (Bybit publishes a day's trades the next day).</p>

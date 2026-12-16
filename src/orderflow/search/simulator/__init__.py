@@ -458,12 +458,12 @@ def calibrate(
         return None
     a = np.array([p[0] for p in pairs])
     b_ = np.array([p[1] for p in pairs])
-    same = sum(1 for p in pairs if (p[2] == "stop") == (p[3] in LOSING))
+    same = sum(1 for p in pairs if (p[0] > 0) == (p[1] > 0))
     return {
         "matched setups": len(pairs),
         "mean R tick": float(a.mean()),
         "mean R bars": float(b_.mean()),
         "mean abs diff R": float(np.abs(a - b_).mean()),
         "correlation": float(np.corrcoef(a, b_)[0, 1]) if len(pairs) > 2 else float("nan"),
-        "same stop-out": same / len(pairs),
+        "same win/loss": same / len(pairs),
     }

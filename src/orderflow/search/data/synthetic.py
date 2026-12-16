@@ -58,9 +58,15 @@ def make_recording(
             return np.round(x / tick).astype(np.int64)
 
         np.savez_compressed(
-            root / f"bars-{sym}-2023-01-01.npz", t=t, o=to_t(opn), h=to_t(high),
-            l=to_t(low), c=to_t(close), v=rng.uniform(5e4, 5e5, n),
-            tick=np.asarray([tick]), seconds=np.asarray([bar_seconds]),
+            root / f"bars-{sym}-2023-01-01.npz",
+            t=t,
+            o=to_t(opn),
+            h=to_t(high),
+            l=to_t(low),
+            c=to_t(close),
+            v=rng.uniform(5e4, 5e5, n),
+            tick=np.asarray([tick]),
+            seconds=np.asarray([bar_seconds]),
         )
         rows = []
         day_bars = 86_400 // bar_seconds
@@ -70,7 +76,9 @@ def make_recording(
             lo_win = int(rng.integers(30, day_bars))
             session_low = float(low[i - lo_win : i + 1].min())
             last = float(close[i])
-            atr = float(np.std(np.diff(np.log(close[i - day_bars : i]))) * last * math.sqrt(day_bars))
+            atr = float(
+                np.std(np.diff(np.log(close[i - day_bars : i]))) * last * math.sqrt(day_bars)
+            )
             ts = datetime.fromtimestamp(int(t[i]) + bar_seconds - 1, UTC).isoformat()
             comp = rng.random(8)
             comp[2] = absorb[j]
@@ -80,22 +88,49 @@ def make_recording(
             stop = session_low - 0.2 * atr
             tgt = last + 2 * (last - stop)
             row = {
-                "ts": ts, "symbol": sym, "tick": tick, "last": last, "atr": atr,
-                "rvol": float(rng.uniform(0.5, 2)), "session_low": session_low,
-                "low_type": "3D", "window": 3, "at_low": 1 - swept, "swept": swept,
-                "sweep": "follow_through" if swept else "none", "reclaimed": reclaimed,
-                "ext_below_atr": float(rng.uniform(0, 0.8)), "closes_below": 0,
+                "ts": ts,
+                "symbol": sym,
+                "tick": tick,
+                "last": last,
+                "atr": atr,
+                "rvol": float(rng.uniform(0.5, 2)),
+                "session_low": session_low,
+                "low_type": "3D",
+                "window": 3,
+                "at_low": 1 - swept,
+                "swept": swept,
+                "sweep": "follow_through" if swept else "none",
+                "reclaimed": reclaimed,
+                "ext_below_atr": float(rng.uniform(0, 0.8)),
+                "closes_below": 0,
                 "dist_atr": float((last - session_low) / atr) if atr else 0.0,
                 "day_type": str(rng.choice(["normal", "trend", "neutral_center"])),
-                "state": "balance", "behavior": "undetermined", "location": "inside_value",
-                "reclaimed_val": int(rng.random() < 0.5), "absorption": "none",
-                "c_failed_sweep": comp[0], "c_excess": comp[1], "c_absorption": comp[2],
-                "c_exhaustion": comp[3], "c_divergence": comp[4], "c_value_reclaim": comp[5],
-                "c_gamma": "", "c_invalidation": comp[7], "score": score, "coverage": 1.0,
-                "entry": last, "stop": stop, "stop_basis": "synthetic", "risk": last - stop,
-                "rr": 2.0, "targets": f"{tgt}:1:synthetic", "vetoes": veto,
-                "turn15": int(rng.random() < 0.3), "turn30": int(rng.random() < 0.25),
-                "turn60": int(rng.random() < 0.2), "turn240": int(rng.random() < 0.1),
+                "state": "balance",
+                "behavior": "undetermined",
+                "location": "inside_value",
+                "reclaimed_val": int(rng.random() < 0.5),
+                "absorption": "none",
+                "c_failed_sweep": comp[0],
+                "c_excess": comp[1],
+                "c_absorption": comp[2],
+                "c_exhaustion": comp[3],
+                "c_divergence": comp[4],
+                "c_value_reclaim": comp[5],
+                "c_gamma": "",
+                "c_invalidation": comp[7],
+                "score": score,
+                "coverage": 1.0,
+                "entry": last,
+                "stop": stop,
+                "stop_basis": "synthetic",
+                "risk": last - stop,
+                "rr": 2.0,
+                "targets": f"{tgt}:1:synthetic",
+                "vetoes": veto,
+                "turn15": int(rng.random() < 0.3),
+                "turn30": int(rng.random() < 0.25),
+                "turn60": int(rng.random() < 0.2),
+                "turn240": int(rng.random() < 0.1),
             }
             rows.append([_s(row[c]) for c in SETUP_COLUMNS])
         write_csv(root / f"setups-{sym}-2023-01-01.csv.gz", SETUP_COLUMNS, rows)

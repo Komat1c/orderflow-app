@@ -42,11 +42,37 @@ HTF = {"4h": FOUR_H, "1d": DAY}
 _FILE_RE = re.compile(r"^(bars|setups|ticksim)-([A-Z0-9]+)-(\d{4}-\d{2}-\d{2})\.(npz|csv\.gz)$")
 
 NUMERIC = (
-    "tick", "last", "atr", "rvol", "session_low", "window", "at_low", "swept", "reclaimed",
-    "ext_below_atr", "closes_below", "dist_atr", "reclaimed_val",
-    "c_failed_sweep", "c_excess", "c_absorption", "c_exhaustion", "c_divergence",
-    "c_value_reclaim", "c_gamma", "c_invalidation", "score", "coverage",
-    "entry", "stop", "risk", "rr", "turn15", "turn30", "turn60", "turn240",
+    "tick",
+    "last",
+    "atr",
+    "rvol",
+    "session_low",
+    "window",
+    "at_low",
+    "swept",
+    "reclaimed",
+    "ext_below_atr",
+    "closes_below",
+    "dist_atr",
+    "reclaimed_val",
+    "c_failed_sweep",
+    "c_excess",
+    "c_absorption",
+    "c_exhaustion",
+    "c_divergence",
+    "c_value_reclaim",
+    "c_gamma",
+    "c_invalidation",
+    "score",
+    "coverage",
+    "entry",
+    "stop",
+    "risk",
+    "rr",
+    "turn15",
+    "turn30",
+    "turn60",
+    "turn240",
 )
 CATEGORICAL = ("low_type", "sweep", "day_type", "state", "behavior", "location", "absorption")
 
@@ -61,7 +87,7 @@ class Bars:
     t: np.ndarray  # int64 bar start, epoch seconds, strictly increasing
     o: np.ndarray
     h: np.ndarray
-    l: np.ndarray  # noqa: E741
+    l: np.ndarray
     c: np.ndarray
     v: np.ndarray  # traded value in the bar
     after_gap: np.ndarray  # bool: first bar after a hole in the data
@@ -191,8 +217,18 @@ def integrity_gate(raw: dict[str, Any], gap_seconds: int, integ: Integrity) -> B
     if t.size > 1:
         after_gap[1:] = np.diff(t) > gap_seconds
     integ.gaps += int(after_gap.sum())
-    return Bars(raw["symbol"], tick, int(raw["seconds"]), t, o * tick, h * tick, low * tick,
-                c * tick, v, after_gap)
+    return Bars(
+        raw["symbol"],
+        tick,
+        int(raw["seconds"]),
+        t,
+        o * tick,
+        h * tick,
+        low * tick,
+        c * tick,
+        v,
+        after_gap,
+    )
 
 
 def make_htf(b: Bars, period: int) -> Htf:
@@ -241,14 +277,22 @@ def load_dataset(
         out = []
         for f in files.get(("ticksim", s), []):
             with gzip.open(f, "rt", encoding="utf-8", newline="") as fh:
-                out += [(_iso(r["signal_ts"]), _float(r["r"]), r["exit_reason"])
-                        for r in csv.DictReader(fh)]
+                out += [
+                    (_iso(r["signal_ts"]), _float(r["r"]), r["exit_reason"])
+                    for r in csv.DictReader(fh)
+                ]
         ticksim[s] = sorted(out)
     setups = _setups_from_rows(rows, syms, integ)
-    ds = Dataset(syms, bars, setups, {s: {k: make_htf(b, p) for k, p in HTF.items()}
-                                      for s, b in bars.items()},
-                 ticksim, integ, int(setups.ts.min()) if setups.n else 0,
-                 max(int(b.t[-1]) + b.seconds for b in bars.values()))
+    ds = Dataset(
+        syms,
+        bars,
+        setups,
+        {s: {k: make_htf(b, p) for k, p in HTF.items()} for s, b in bars.items()},
+        ticksim,
+        integ,
+        int(setups.ts.min()) if setups.n else 0,
+        max(int(b.t[-1]) + b.seconds for b in bars.values()),
+    )
     build_features(ds, gap_block_seconds, structural_vetoes)
     return ds
 
@@ -277,8 +321,14 @@ def _setups_from_rows(rows: list[dict[str, str]], syms: list[str], integ: Integr
             p, a, *_ = part.split(":")
             tg.append((float(p), float(a)))
         targets.append(tg)
-    return Setups(ts, np.array([sym_ix[r["symbol"]] for r in keep], dtype=np.int64), num, cat,
-                  np.array([r.get("vetoes", "") for r in keep], dtype=object), targets)
+    return Setups(
+        ts,
+        np.array([sym_ix[r["symbol"]] for r in keep], dtype=np.int64),
+        num,
+        cat,
+        np.array([r.get("vetoes", "") for r in keep], dtype=object),
+        targets,
+    )
 
 
 def build_features(ds: Dataset, gap_block_seconds: int, structural: Sequence[str]) -> None:
@@ -291,9 +341,7 @@ def build_features(ds: Dataset, gap_block_seconds: int, structural: Sequence[str
     s.value_1h = np.zeros(n)
     s.blocked_gap = np.zeros(n, dtype=bool)
     s.hour = (s.ts % DAY) // 3600
-    s.structural_veto = np.array(
-        [any(p in v for p in structural) for v in s.vetoes], dtype=bool
-    )
+    s.structural_veto = np.array([any(p in v for p in structural) for v in s.vetoes], dtype=bool)
     for si, sym in enumerate(ds.symbols):
         m = np.nonzero(s.sym == si)[0]
         if not m.size:
