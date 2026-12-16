@@ -443,6 +443,9 @@ class GexSettings(_Strict):
     neutral_band_ratio: Annotated[float, Field(ge=0, lt=1)]
     top_strikes: PositiveInt
 
+    provider: Annotated[str, Field(pattern=r"^(auto|bybit|deribit)$")] = "auto"
+    bybit_rest_base_url: str = "https://api.bybit.com"
+    include_sol_on_bybit: bool = True
     @model_validator(mode="after")
     def _signs(self) -> GexSettings:
         if self.dealer_call_sign not in (-1, 1) or self.dealer_put_sign not in (-1, 1):

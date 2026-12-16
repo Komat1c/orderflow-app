@@ -125,6 +125,7 @@ class Runtime:
         self.icebergs: dict[str, IcebergDetector] = {}
         self.approvals: dict[str, Approval] = {}
         self.gex: dict[str, GexResult] = {}
+        self.gex_provider: dict[str, str] = {}
         self.instruments: dict[str, Instrument] = {}
         self.engine: ExecutionEngine | None = None
         self.arena: StrategyArena | None = None
@@ -158,6 +159,14 @@ class Runtime:
     @property
     def pinned(self) -> list[str]:
         return self.s.symbols_for(self.venue)
+
+    def gex_currency(self, sym: str) -> str | None:
+        cur = self.s.gex.symbols.get(sym)
+        if cur:
+            return cur
+        if sym == "SOLUSDT" and self.venue is Venue.BYBIT_LINEAR and getattr(self.s.gex, "include_sol_on_bybit", True):
+            return "SOL"
+        return None
 
     def _register(self, sym: str, inst: Instrument) -> None:
         self.instruments[sym] = inst  # same dict as the engine and paper broker use
@@ -293,7 +302,7 @@ class Runtime:
             view.note = f"history: {len(hb.session_bars)}/{self._warmup_sessions} sessions"
             return
         icebergs = list(self.icebergs[sym].events) if self.feed.has_l2 else None
-        currency = self.s.gex.symbols.get(sym)
+        currency = self.gex_currency(sym)
         result = scan_and_analyze(
             hb.snapshot(closed_bars_only=True),
             self.s,
@@ -519,15 +528,16 @@ class Runtime:
             await asyncio.sleep(rt.account_history_refresh_s)
 
     async def _gex_loop(self) -> None:
-        from orderflow.adapters.deribit import DeribitOptionsClient
+        from orderflow.adapters.bybit_options import CompositeOptionsClient
 
-        client = DeribitOptionsClient(self.s.gex, self.s.data.http_timeout_s)
+        client = CompositeOptionsClient(self.s.gex, self.venue, self.s.data.http_timeout_s)
         while True:
-            wanted = {self.s.gex.symbols[s] for s in self.builders if s in self.s.gex.symbols}
+            wanted = {c for s in self.builders if (c := self.gex_currency(s)) is not None}
             for cur in sorted(wanted):
                 try:
-                    quotes, spot = await client.fetch(cur)
+                    quotes, spot, prov = await client.fetch_with_provider(cur)
                     self.gex[cur] = compute_gex(cur, quotes, spot, self.now(), self.s.gex)
+                    self.gex_provider[cur] = prov
                 except Exception as exc:  # noqa: BLE001 - optional context
                     log.warning("GEX %s failed: %s", cur, exc)
             await asyncio.sleep(self.s.gex.refresh_minutes * 60)

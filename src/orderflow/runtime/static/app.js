@@ -270,6 +270,21 @@ function drawCurve(pnl) {
 }
 
 // ---------------------------------------------------------------- scanner
+function provBadge(code, label) {
+  const cls = code === "VERIFIED_EXCHANGE" ? "prov-verified"
+    : code === "LIVE_TAPE" ? "prov-tape"
+    : code === "SYNTHETIC_DEMO" ? "prov-demo"
+    : "prov-cached";
+  return `<span class="tag ${cls}" title="${esc(code || "")}">${esc(label || "CACHED")}</span>`;
+}
+
+function gexBadge(g) {
+  if (!g) return "";
+  const cls = g.regime_tag === "PINNING" ? "gex-pin" : g.regime_tag === "VOLATILE" ? "gex-vol" : "";
+  const prov = g.provider === "bybit" ? "Bybit" : g.provider === "deribit" ? "Deribit" : "";
+  return `<span class="tag ${cls}">GEX ${esc(g.regime_tag)}${prov ? " · " + prov : ""}</span>`;
+}
+
 function renderScanner(rows) {
   $("scanner").innerHTML = (rows || []).map((r) => {
     const tag = r.decision ? `<span class="tag ${r.decision}">${r.decision.toUpperCase()}</span>` : (r.low_type ? `<span class="tag">${esc(r.low_type)} low</span>` : "");
@@ -280,10 +295,18 @@ function renderScanner(rows) {
     const stratTags = Object.entries(sigs).map(([name, info]) =>
       `<span class="tag ${info.accepted ? "accept" : "reject"}">${esc(sLabel(name))}: ${info.accepted ? "GO" : num(info.score, 2)}</span>`
     ).join(" ");
+    const g = r.gex;
+    const gexLine = g
+      ? `<div class="sub num">Options GEX (${esc(g.provider)}): Put ${px(g.put_wall)} · Flip ${px(g.gamma_flip)} · Call ${px(g.call_wall)}</div>`
+      : "";
     const why = r.rejections && r.rejections.length ? `<div class="sub">✕ ${esc(r.rejections[0])}</div>` : "";
     return `<div class="item" data-symbol="${esc(r.symbol)}">
-      <div class="top"><span class="sym">${esc(r.symbol)}</span><span class="num">${px(r.price)}</span></div>
+      <div class="top">
+        <div class="row" style="gap:6px;flex-wrap:wrap"><span class="sym">${esc(r.symbol)}</span>${provBadge(r.provenance, r.provenance_label)}${gexBadge(g)}</div>
+        <span class="num">${px(r.price)}</span>
+      </div>
       <div class="top" style="margin-top:2px"><div class="sub">${detail}</div>${tag}</div>
+      ${gexLine}
       ${stratTags ? `<div class="row gap" style="margin-top:6px">${stratTags}</div>` : ""}
       ${why}
       <div class="sub">scanned ${time(r.last_scan)} · live ${esc(r.live_minutes)}m</div>
@@ -294,7 +317,7 @@ function renderScanner(rows) {
 async function showDetail(sym) {
   const d = await api(`symbol/${sym}`);
   const li = (xs) => (xs && xs.length ? `<ul>${xs.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : `<p class="muted small">–</p>`);
-  let html = `<h3>${esc(d.symbol)} <span class="muted num">${px(d.price)}</span></h3><p class="small muted">${esc(d.note)}</p>`;
+  let html = `<h3>${esc(d.symbol)} <span class="muted num">${px(d.price)}</span> ${provBadge(d.provenance, d.provenance_label)} ${gexBadge(d.gex_summary)}</h3><p class="small muted">${esc(d.note)}</p>`;
   if (d.signal) {
     const s = d.signal;
     html += `<h4>Lead Decision: ${esc(s.decision.toUpperCase())} · score ${num(s.score)} · R:R ${num(s.rr)}</h4>

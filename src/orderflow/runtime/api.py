@@ -133,12 +133,41 @@ def external_view(rt: Runtime, days: int) -> dict[str, Any]:
     }  # fmt: skip
 
 
+
+
+def _provenance_for(rt: Runtime, live_min: int) -> tuple[str, str]:
+    """Classify order-flow provenance without ever conflating warmup candles with live tape."""
+    feed_val = getattr(rt.s.runtime.feed, "value", str(rt.s.runtime.feed))
+    if feed_val == "synthetic":
+        return "SYNTHETIC_DEMO", "DEMO"
+    if live_min >= 1:
+        if getattr(rt.feed, "has_l2", False):
+            return "VERIFIED_EXCHANGE", "VERIFIED"
+        return "LIVE_TAPE", "LIVE TAPE"
+    return "BROKER_OBSERVED", "CACHED"
+
+
+def _gex_summary_for(rt: Runtime, sym: str) -> dict[str, Any] | None:
+    gex_fn = getattr(rt, "gex_currency", None)
+    cur = gex_fn(sym) if callable(gex_fn) else rt.s.gex.symbols.get(sym)
+    if not cur:
+        return None
+    gex_map = getattr(rt, "gex", None) or {}
+    gex_obj = gex_map.get(cur)
+    if gex_obj is None:
+        return None
+    from orderflow.adapters.bybit_options import summarize_gex
+    prov = (getattr(rt, "gex_provider", None) or {}).get(cur)
+    return summarize_gex(gex_obj, cur, provider=prov)
+
+
 def scanner_view(rt: Runtime) -> list[dict[str, Any]]:
     rows = []
     for sym, v in sorted(rt.views.items()):
         c = v.result.candidate if v.result else None
         sig = v.signal
         live_min = int((rt.now() - v.live_since).total_seconds() // 60) if v.live_since else 0
+        prov_code, prov_label = _provenance_for(rt, live_min)
         rows.append({
             "symbol": sym, "price": v.last_price, "last_scan": v.last_scan_ts, "note": v.note,
             "live_minutes": live_min,
@@ -151,6 +180,9 @@ def scanner_view(rt: Runtime) -> list[dict[str, Any]]:
             "rr": round(sig.rr, 2) if sig and sig.rr is not None else None,
             "rejections": list(sig.rejections) if sig else [],
             "strategy_signals": getattr(v, "strategy_signals", {}),
+            "provenance": prov_code,
+            "provenance_label": prov_label,
+            "gex": _gex_summary_for(rt, sym),
         })  # fmt: skip
     return rows
 
@@ -159,7 +191,13 @@ def symbol_view(rt: Runtime, sym: str) -> dict[str, Any] | None:
     v = rt.views.get(sym)
     if v is None:
         return None
-    out: dict[str, Any] = {"symbol": sym, "price": v.last_price, "note": v.note}
+    live_min = int((rt.now() - v.live_since).total_seconds() // 60) if v.live_since else 0
+    prov_code, prov_label = _provenance_for(rt, live_min)
+    out: dict[str, Any] = {
+        "symbol": sym, "price": v.last_price, "note": v.note,
+        "provenance": prov_code, "provenance_label": prov_label,
+        "gex_summary": _gex_summary_for(rt, sym),
+    }
     r = v.result
     if r is not None:
         c = r.candidate
