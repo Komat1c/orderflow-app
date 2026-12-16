@@ -123,6 +123,13 @@ def _size_fixed_notional(
     if qty * entry < floor_value:  # rounding down fell under the minimum: round up instead
         qty = ceil_to_lot(floor_value / entry, instrument.lot_size)
     notional = qty * entry
+    cap = Decimal(str(risk.fixed_notional_lot_cap_usd))
+    if notional > hi and cap > ZERO and notional <= cap:
+        return SizeResult(
+            qty, notional, qty * risk_per_unit,
+            f"order value {notional:.2f}: the smallest possible order, above the {hi:.2f} "
+            f"maximum but within the {cap:.2f} one-lot allowance",
+        )  # fmt: skip
     if notional > hi:
         return SizeResult(
             qty, notional, ZERO,

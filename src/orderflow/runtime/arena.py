@@ -50,6 +50,11 @@ STRATEGY_LABELS: dict[str, str] = {
     "delta_divergence": "Delta Divergence (demo)",
     "value_reclaim": "Value Reclaim (demo)",
     "gamma_support": "Gamma Support (demo)",
+    "seven_day_low": "7-day lows only (demo)",
+    "confluence": "Confluence (demo)",
+    "deep_sweep_absorption": "Deep sweep + absorption (demo)",
+    "buying_tail": "Buying tail (demo)",
+    "quick_exit": "Quick exit (demo)",
 }
 
 

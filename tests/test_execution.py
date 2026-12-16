@@ -547,3 +547,20 @@ async def test_engine_uses_fixed_order_value(btc: Instrument) -> None:
     trade, reasons = await h.engine.submit(signal())
     assert trade is not None and not reasons
     assert D(5) <= trade.planned_qty * D(100000) <= D(1000)
+
+
+def test_one_lot_allowance_for_coins_above_the_maximum() -> None:
+    from orderflow.core.config import SizingMode
+
+    r = BASE.risk.model_copy(
+        update={"sizing": SizingMode.FIXED_NOTIONAL, "fixed_notional_lot_cap_usd": 150}
+    )
+    ok = size_position(
+        D(500), D(90000), D(500), btc_like(), r, BASE.execution, score=1.0, min_score=0.6
+    )
+    assert ok.qty == D("0.001") and ok.risk_amount > 0  # one lot of BTC (~$90) allowed
+    r2 = r.model_copy(update={"fixed_notional_lot_cap_usd": 50})
+    no = size_position(
+        D(500), D(90000), D(500), btc_like(), r2, BASE.execution, score=1.0, min_score=0.6
+    )
+    assert no.risk_amount == 0  # above the allowance: skipped

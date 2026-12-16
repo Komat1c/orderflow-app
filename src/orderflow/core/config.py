@@ -186,6 +186,9 @@ class RiskSettings(_Strict):
     sizing: SizingMode = SizingMode.RISK_PCT
     fixed_notional_min_usd: Positive = 5.0  # order value for a setup at the strategy's min score
     fixed_notional_max_usd: Positive = 10.0  # order value for a perfect score (1.0)
+    # When a coin's smallest order (one lot / exchange minimum) costs more than the maximum,
+    # still place that one smallest order if it costs at most this (0 = skip such coins).
+    fixed_notional_lot_cap_usd: Annotated[float, Field(ge=0)] = 0.0
     risk_per_trade_pct: Positive
     risk_per_trade_ceiling_pct: Positive
     max_daily_loss_pct: Positive
@@ -508,6 +511,8 @@ class ScoringSettings(_Strict):
     require_deep_sweep: bool = False
     # Strategy filter: component -> minimum value (0-1); a missing or lower value is a veto.
     require_components: dict[str, Annotated[float, Field(ge=0, le=1)]] | None = None
+    # Strategy filter: only lows of at least this many sessions (7 = 7-day lows only).
+    require_min_window_sessions: Annotated[int, Field(ge=1)] | None = None
     at_low_untested_credit: Annotated[float, Field(ge=0, le=1)]
     absorption_pending_credit: Annotated[float, Field(ge=0, le=1)]
     iceberg_bonus: Annotated[float, Field(ge=0, le=1)]

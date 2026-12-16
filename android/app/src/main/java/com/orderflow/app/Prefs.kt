@@ -161,6 +161,11 @@ object Prefs {
         "delta_divergence" -> "Delta divergence (no real money)"
         "value_reclaim" -> "Value reclaim (no real money)"
         "gamma_support" -> "Gamma support, BTC/ETH (no real money)"
+        "seven_day_low" -> "7-day lows only (no real money)"
+        "confluence" -> "Confluence (no real money)"
+        "deep_sweep_absorption" -> "Deep sweep + absorption (no real money)"
+        "buying_tail" -> "Buying tail (no real money)"
+        "quick_exit" -> "Quick exit (no real money)"
         else -> name.replace('_', ' ').replaceFirstChar { it.uppercase() }
     }
 
@@ -178,8 +183,15 @@ object Prefs {
             .map { it.trim() }
             .filter { it == STANDARD_STRATEGY || PROFILE_RE.matches(it) }
             .distinct()
-        return if (picked.isEmpty()) listOf(strategy(ctx)) else picked
+        // Strategies added by an app update since the user last saved Settings start active.
+        val known = get(ctx, "known_strategies", "").split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val added = if (known.isEmpty()) emptyList() else all.filter { it !in known && it !in picked }
+        val active = picked + added
+        return if (active.isEmpty()) listOf(strategy(ctx)) else active
     }
+
+    /** Remember which strategies existed when the user saved, so later ones auto-activate. */
+    fun knownStrategiesValue(ctx: Context): String = strategies(ctx).joinToString(",")
 
     /** The user's choices, layered over settings.yaml by the engine. */
     fun writeOverrides(ctx: Context) {
@@ -194,8 +206,9 @@ object Prefs {
             appendLine("app: {mode: ${if (isLive(ctx)) "live" else "paper"}}")
             appendLine("execution: {binance: {use_testnet: $testnet}, bybit: {use_testnet: $testnet, use_demo_trading: $bybitDemo}}")
             val (sizeMin, sizeMax) = sizeRange(ctx)
+            val lotCap = get(ctx, "lot_cap", "0").trim().toDoubleOrNull()?.takeIf { it >= 0 && it <= 100_000 } ?: 0.0
             if (flag(ctx, "fixed_size", true)) {
-                appendLine("risk: {sizing: fixed_notional, fixed_notional_min_usd: $sizeMin, fixed_notional_max_usd: $sizeMax}")
+                appendLine("risk: {sizing: fixed_notional, fixed_notional_min_usd: $sizeMin, fixed_notional_max_usd: $sizeMax, fixed_notional_lot_cap_usd: $lotCap}")
             } else {
                 appendLine("risk: {sizing: risk_pct}")
             }

@@ -5,7 +5,8 @@ scoring:
   require_deep_sweep: false
   min_score: 0.55
   min_rr: 1.5
-  fee_rate_round_trip: 0.0004
+  # maker entry 0.02% + stop exit at market (taker 0.055%): a stop-out pays both
+  fee_rate_round_trip: 0.00075
 risk:
   skip_asia_session: true
   asia_start_hour_utc: 0

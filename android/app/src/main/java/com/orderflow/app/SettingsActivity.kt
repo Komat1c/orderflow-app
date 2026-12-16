@@ -51,6 +51,7 @@ class SettingsActivity : Activity() {
     private lateinit var fixedSize: Switch
     private lateinit var sizeMin: EditText
     private lateinit var sizeMax: EditText
+    private lateinit var lotCap: EditText
     private lateinit var strategy: Spinner
     private lateinit var multiLive: Switch
     private lateinit var fastStart: Switch
@@ -173,11 +174,16 @@ class SettingsActivity : Activity() {
         sizeMax = field("Largest order, USD", Prefs.get(this, "size_max", Prefs.DEFAULT_SIZE_MAX)).apply {
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
         }
+        lotCap = field("Allow one smallest order up to, USD (0 = off)", Prefs.get(this, "lot_cap", "0")).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+        }
         label(
             "Each order is worth between these amounts: the smallest for a setup that just " +
             "qualifies, the largest for the best setups. A stop-out loses only part of it. " +
-            "Never below the exchange minimum (5 USDT on Bybit). Off = size each trade so a " +
-            "stop-out loses 0.5% of the account.",
+            "Never below the exchange minimum (5 USDT on Bybit). Some coins can't be traded " +
+            "that small: one lot of BTC is about \$90, ETH \$30-40, SOL \$15. Those are skipped " +
+            "unless the one-order allowance covers them. Off = size each trade so a stop-out " +
+            "loses 0.5% of the account.",
             small = true,
         )
 
@@ -433,6 +439,8 @@ class SettingsActivity : Activity() {
             "fixed_size" to fixedSize.isChecked,
             "size_min" to sizeMin.text.toString().trim(),
             "size_max" to sizeMax.text.toString().trim(),
+            "lot_cap" to lotCap.text.toString().trim(),
+            "known_strategies" to Prefs.knownStrategiesValue(this),
             "bybit_key" to bybitKey.text.toString(),
             "bybit_secret" to bybitSecret.text.toString(),
             "binance_key" to key.text.toString(),

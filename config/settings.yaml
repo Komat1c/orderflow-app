@@ -71,6 +71,9 @@ risk:
   sizing: risk_pct                  # the app sets fixed_notional from its Settings screen
   fixed_notional_min_usd: 5
   fixed_notional_max_usd: 10
+  fixed_notional_lot_cap_usd: 0     # >0: if a coin's smallest order costs more than the max
+                                    # (e.g. 1 lot of BTC ~ $90), place that one lot if it costs
+                                    # at most this; 0 = skip such coins
   risk_per_trade_pct: 0.5           # used when sizing is risk_pct
   risk_per_trade_ceiling_pct: 2.0   # config is rejected if risk_per_trade_pct exceeds this
   max_daily_loss_pct: 2.0

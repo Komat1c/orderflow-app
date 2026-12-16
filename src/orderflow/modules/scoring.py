@@ -313,6 +313,10 @@ def score_setup(result: ScanResult, settings: Settings) -> TradeSignal:
     comps["value_reclaim"], whys["value_reclaim"] = _value_reclaim(cw, cfg)
     comps["gamma"], whys["gamma"] = _gamma(result, cfg)
 
+    if cfg.require_min_window_sessions and w.sessions < cfg.require_min_window_sessions:
+        rejections.append(
+            f"strategy trades only {cfg.require_min_window_sessions}D+ lows (this is a {w.sessions}D low)"
+        )
     for comp, need in (cfg.require_components or {}).items():
         have = comps.get(comp)
         if have is None or have < need:

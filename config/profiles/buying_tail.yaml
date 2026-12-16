@@ -1,0 +1,13 @@
+# Buying tail: today's low has a buying tail (excess), i.e. sellers were rejected there.
+# Hypothesis, not tested yet. Trades paper, demo and testnet accounts only: never real
+# money (runtime.live_eligible: false), whatever the multi-strategy setting.
+# Fixed in advance: thresholds are not tuned to backtest results.
+runtime:
+  live_eligible: false
+scoring:
+  require_components: {excess: 1.0}
+  min_score: 0.3
+  min_rr: 1.5
+backtest:
+  grid_min_score: [0.3]
+  grid_min_rr: [1.5]

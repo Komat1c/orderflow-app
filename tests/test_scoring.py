@@ -316,3 +316,42 @@ def test_new_strategy_profiles_load_and_are_paper_only() -> None:
         s = load_settings(CONFIG_PATH, CONFIG_PATH.parent / "profiles" / f"{name}.yaml")
         assert s.runtime.live_eligible is False
         assert set(s.scoring.require_components or {}) == {comp}
+
+
+def test_require_min_window_sessions(base: ScanResult) -> None:
+    w = max(base.candidate.windows, key=lambda x: x.sessions)
+
+    def need(n: int) -> list[str]:
+        cfg = S.model_copy(
+            update={"scoring": S.scoring.model_copy(update={"require_min_window_sessions": n})}
+        )
+        return [
+            v for v in score_setup(with_evidence(base), cfg).vetoes if "strategy trades only" in v
+        ]
+
+    assert not need(w.sessions)
+    assert need(w.sessions + 1)
+
+
+def test_second_batch_of_strategy_profiles() -> None:
+    from orderflow.core.config import load_settings
+
+    from .conftest import CONFIG_PATH
+
+    def load(name: str) -> Settings:
+        return load_settings(CONFIG_PATH, CONFIG_PATH.parent / "profiles" / f"{name}.yaml")
+
+    for name in [
+        "seven_day_low",
+        "confluence",
+        "deep_sweep_absorption",
+        "buying_tail",
+        "quick_exit",
+    ]:
+        assert load(name).runtime.live_eligible is False, name
+    assert load("seven_day_low").scoring.require_min_window_sessions == 7
+    assert set(load("confluence").scoring.require_components or {}) == {"absorption", "divergence"}
+    assert load("deep_sweep_absorption").scoring.require_deep_sweep
+    q = load("quick_exit").scoring
+    assert q.max_targets == 1 and q.target_allocations == [1.0]
+    assert load("mle2_maker").scoring.fee_rate_round_trip == 0.00075  # stop exits pay taker
