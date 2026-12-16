@@ -492,10 +492,11 @@ def main() -> None:
                     names,
                     source,
                 ),
-                # synthetic data depends on its date range: never chunked
+                # never chunked: synthetic data depends on its date range, and a mirrored
+                # (short) test takes its mirror constant from the first price of the run
                 first,
                 last,
-                (last - first).days + 1 if args.demo else bt.chunk_days,
+                (last - first).days + 1 if args.demo or bt.mirror_short else bt.chunk_days,
                 bt.chunk_exit_days,
             )
         ]
