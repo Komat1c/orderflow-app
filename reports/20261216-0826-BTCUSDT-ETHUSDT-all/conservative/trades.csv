@@ -1,0 +1,2 @@
+id,symbol,direction,signal,entry_time,exit_time,score,planned_rr,entry,initial_stop,final_stop,targets,exit_reason,targets_hit,r,pnl_usd,low_type,sweep,behavior,absorption,exhaustion,divergence,day_type,state,gex
+ETHUSDT-165,ETHUSDT,long,2026-11-21T08:50:00.051000+00:00,2026-11-21T08:50:00.061000+00:00,2026-11-23T13:57:21.338000+00:00,0.695,4.29,1633.17,1607.97,1633.37,1738.5 1753.19 1774.66,all targets,3,4.306,538.25,3D+7D,follow_through reclaimed,undetermined,none,high,yes,neutral_extreme,balance,unknown

@@ -1,0 +1,89 @@
+{
+  "symbols": [
+    "BTCUSDT",
+    "ETHUSDT"
+  ],
+  "first": "2026-10-17",
+  "last": "2026-12-15",
+  "verdict": "NOT ENOUGH EVIDENCE",
+  "configured": {
+    "Trades": 0,
+    "Win rate": "0%",
+    "Avg win (R)": "0.00",
+    "Avg loss (R)": "0.00",
+    "Expectancy (R)": "0.000",
+    "Profit factor": "n/a",
+    "Net P&L": "+0.00",
+    "Return": "+0.0%",
+    "Max drawdown": "0.0%",
+    "Sharpe": "n/a",
+    "Sortino": "n/a",
+    "Avg hold (h)": "0.0"
+  },
+  "oos": {
+    "Trades": 0,
+    "Win rate": "0%",
+    "Avg win (R)": "0.00",
+    "Avg loss (R)": "0.00",
+    "Expectancy (R)": "0.000",
+    "Profit factor": "n/a",
+    "Net P&L": "+0.00",
+    "Return": "+0.0%",
+    "Max drawdown": "0.0%",
+    "Sharpe": "n/a",
+    "Sortino": "n/a",
+    "Avg hold (h)": "0.0"
+  },
+  "oos_ci": null,
+  "folds": [
+    {
+      "Fold": 0,
+      "Train from": "2026-10-17",
+      "Test": "2026-10-17 \u2192 2026-10-31",
+      "Chosen score / R:R": "0.3 / 1.5",
+      "How": "fixed in advance",
+      "Train exp. (R)": "n/a",
+      "Train trades": 0,
+      "Test trades": 0,
+      "Test exp. (R)": "n/a"
+    },
+    {
+      "Fold": 1,
+      "Train from": "2026-10-17",
+      "Test": "2026-10-31 \u2192 2026-11-15",
+      "Chosen score / R:R": "0.3 / 1.5",
+      "How": "fixed in advance",
+      "Train exp. (R)": "n/a",
+      "Train trades": 0,
+      "Test trades": 0,
+      "Test exp. (R)": "n/a"
+    },
+    {
+      "Fold": 2,
+      "Train from": "2026-10-17",
+      "Test": "2026-11-15 \u2192 2026-11-30",
+      "Chosen score / R:R": "0.3 / 1.5",
+      "How": "fixed in advance",
+      "Train exp. (R)": "n/a",
+      "Train trades": 0,
+      "Test trades": 0,
+      "Test exp. (R)": "n/a"
+    },
+    {
+      "Fold": 3,
+      "Train from": "2026-10-17",
+      "Test": "2026-11-30 \u2192 2026-12-15",
+      "Chosen score / R:R": "0.3 / 1.5",
+      "How": "fixed in advance",
+      "Train exp. (R)": "n/a",
+      "Train trades": 0,
+      "Test trades": 0,
+      "Test exp. (R)": "n/a"
+    }
+  ],
+  "in_sample_best": [
+    0.3,
+    1.5
+  ],
+  "candidates": 0
+}

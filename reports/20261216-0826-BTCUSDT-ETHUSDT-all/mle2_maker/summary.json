@@ -1,0 +1,92 @@
+{
+  "symbols": [
+    "BTCUSDT",
+    "ETHUSDT"
+  ],
+  "first": "2026-10-17",
+  "last": "2026-12-15",
+  "verdict": "NOT ENOUGH EVIDENCE",
+  "configured": {
+    "Trades": 5,
+    "Win rate": "80%",
+    "Avg win (R)": "1.73",
+    "Avg loss (R)": "-1.05",
+    "Expectancy (R)": "1.176",
+    "Profit factor": "6.62",
+    "Net P&L": "+738.87",
+    "Return": "+3.0%",
+    "Max drawdown": "0.5%",
+    "Sharpe": "2.95",
+    "Sortino": "13.68",
+    "Avg hold (h)": "26.4"
+  },
+  "oos": {
+    "Trades": 5,
+    "Win rate": "80%",
+    "Avg win (R)": "1.73",
+    "Avg loss (R)": "-1.05",
+    "Expectancy (R)": "1.176",
+    "Profit factor": "6.62",
+    "Net P&L": "+738.87",
+    "Return": "+3.0%",
+    "Max drawdown": "0.5%",
+    "Sharpe": "2.95",
+    "Sortino": "13.68",
+    "Avg hold (h)": "26.4"
+  },
+  "oos_ci": [
+    -0.24231326558348343,
+    3.0124575819820865
+  ],
+  "folds": [
+    {
+      "Fold": 0,
+      "Train from": "2026-10-17",
+      "Test": "2026-10-17 \u2192 2026-10-31",
+      "Chosen score / R:R": "0.55 / 1.5",
+      "How": "fixed in advance",
+      "Train exp. (R)": "n/a",
+      "Train trades": 0,
+      "Test trades": 1,
+      "Test exp. (R)": "-1.052"
+    },
+    {
+      "Fold": 1,
+      "Train from": "2026-10-17",
+      "Test": "2026-10-31 \u2192 2026-11-15",
+      "Chosen score / R:R": "0.55 / 1.5",
+      "How": "fixed in advance",
+      "Train exp. (R)": "n/a",
+      "Train trades": 0,
+      "Test trades": 3,
+      "Test exp. (R)": "+0.854"
+    },
+    {
+      "Fold": 2,
+      "Train from": "2026-10-17",
+      "Test": "2026-11-15 \u2192 2026-11-30",
+      "Chosen score / R:R": "0.55 / 1.5",
+      "How": "fixed in advance",
+      "Train exp. (R)": "n/a",
+      "Train trades": 0,
+      "Test trades": 1,
+      "Test exp. (R)": "+4.372"
+    },
+    {
+      "Fold": 3,
+      "Train from": "2026-10-17",
+      "Test": "2026-11-30 \u2192 2026-12-15",
+      "Chosen score / R:R": "0.55 / 1.5",
+      "How": "fixed in advance",
+      "Train exp. (R)": "n/a",
+      "Train trades": 0,
+      "Test trades": 0,
+      "Test exp. (R)": "n/a"
+    }
+  ],
+  "in_sample_best": [
+    0.55,
+    1.5
+  ],
+  "candidates": 724
+}

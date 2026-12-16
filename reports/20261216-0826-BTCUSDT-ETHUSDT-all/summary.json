@@ -1,0 +1,240 @@
+{
+  "symbols": [
+    "BTCUSDT",
+    "ETHUSDT"
+  ],
+  "first": "2026-10-17",
+  "last": "2026-12-15",
+  "strategies": [
+    {
+      "name": "conservative",
+      "verdict": "NOT ENOUGH EVIDENCE",
+      "oos_trades": 1,
+      "expectancy_r": 4.30601316765069,
+      "ci95": null,
+      "ci_corrected": null,
+      "edge_after_correction": false
+    },
+    {
+      "name": "quick_exit",
+      "verdict": "NOT ENOUGH EVIDENCE",
+      "oos_trades": 1,
+      "expectancy_r": 3.8733134199823205,
+      "ci95": null,
+      "ci_corrected": null,
+      "edge_after_correction": false
+    },
+    {
+      "name": "value_reclaim",
+      "verdict": "NOT ENOUGH EVIDENCE",
+      "oos_trades": 1,
+      "expectancy_r": 2.633944703963975,
+      "ci95": null,
+      "ci_corrected": null,
+      "edge_after_correction": false
+    },
+    {
+      "name": "standard",
+      "verdict": "NOT ENOUGH EVIDENCE",
+      "oos_trades": 2,
+      "expectancy_r": 1.8128352547273547,
+      "ci95": [
+        0.6206554450120673,
+        3.005015064442642
+      ],
+      "ci_corrected": [
+        0.6206554450120673,
+        3.005015064442642
+      ],
+      "edge_after_correction": false
+    },
+    {
+      "name": "exhaustion",
+      "verdict": "NOT ENOUGH EVIDENCE",
+      "oos_trades": 2,
+      "expectancy_r": 1.6533676727137692,
+      "ci95": [
+        -0.9992778222231516,
+        4.30601316765069
+      ],
+      "ci_corrected": [
+        -0.9992778222231516,
+        4.30601316765069
+      ],
+      "edge_after_correction": false
+    },
+    {
+      "name": "mle2_maker",
+      "verdict": "NOT ENOUGH EVIDENCE",
+      "oos_trades": 5,
+      "expectancy_r": 1.176476186345722,
+      "ci95": [
+        -0.24231326558348343,
+        3.0124575819820865
+      ],
+      "ci_corrected": [
+        -0.7583449567272168,
+        3.621337539284783
+      ],
+      "edge_after_correction": false
+    },
+    {
+      "name": "active_reversal",
+      "verdict": "NOT ENOUGH EVIDENCE",
+      "oos_trades": 9,
+      "expectancy_r": 0.9434866780279187,
+      "ci95": [
+        -0.27108211233965673,
+        2.5221137002730107
+      ],
+      "ci_corrected": [
+        -0.6608805318506625,
+        3.4328489493147867
+      ],
+      "edge_after_correction": false
+    },
+    {
+      "name": "seven_day_low",
+      "verdict": "NOT ENOUGH EVIDENCE",
+      "oos_trades": 4,
+      "expectancy_r": 0.8211863865126816,
+      "ci95": [
+        -0.9999260434355681,
+        4.463349523513898
+      ],
+      "ci_corrected": [
+        -0.9999525121030587,
+        6.284426699234355
+      ],
+      "edge_after_correction": false
+    },
+    {
+      "name": "absorption",
+      "verdict": "NOT ENOUGH EVIDENCE",
+      "oos_trades": 5,
+      "expectancy_r": 0.7000539079171875,
+      "ci95": [
+        -0.6727494358282398,
+        2.137858756100858
+      ],
+      "ci_corrected": [
+        -1.000201559700115,
+        3.020354146278499
+      ],
+      "edge_after_correction": false
+    },
+    {
+      "name": "confluence",
+      "verdict": "NOT ENOUGH EVIDENCE",
+      "oos_trades": 1,
+      "expectancy_r": 0.6167897924215925,
+      "ci95": null,
+      "ci_corrected": null,
+      "edge_after_correction": false
+    },
+    {
+      "name": "deep_sweep",
+      "verdict": "NOT ENOUGH EVIDENCE",
+      "oos_trades": 10,
+      "expectancy_r": 0.4492157934310342,
+      "ci95": [
+        -0.34563492459900946,
+        1.307036503981212
+      ],
+      "ci_corrected": [
+        -0.700924789291239,
+        1.6888353610215117
+      ],
+      "edge_after_correction": false
+    },
+    {
+      "name": "fast_test",
+      "verdict": "NOT ENOUGH EVIDENCE",
+      "oos_trades": 17,
+      "expectancy_r": 0.15124801514657266,
+      "ci95": [
+        -0.5433077228994347,
+        0.9161415614588723
+      ],
+      "ci_corrected": [
+        -0.7976009600234203,
+        1.3605478078226008
+      ],
+      "edge_after_correction": false
+    },
+    {
+      "name": "buying_tail",
+      "verdict": "NOT ENOUGH EVIDENCE",
+      "oos_trades": 17,
+      "expectancy_r": 0.07647211825524958,
+      "ci95": [
+        -0.6009385097100692,
+        0.8673098744538433
+      ],
+      "ci_corrected": [
+        -0.9031847981977015,
+        1.2869999016107911
+      ],
+      "edge_after_correction": false
+    },
+    {
+      "name": "gamma_support",
+      "verdict": "NOT ENOUGH EVIDENCE",
+      "oos_trades": 0,
+      "expectancy_r": null,
+      "ci95": null,
+      "ci_corrected": null,
+      "edge_after_correction": false
+    },
+    {
+      "name": "delta_divergence",
+      "verdict": "NOT ENOUGH EVIDENCE",
+      "oos_trades": 13,
+      "expectancy_r": -0.09471736530157032,
+      "ci95": [
+        -0.8872249962595357,
+        1.1455743116757562
+      ],
+      "ci_corrected": [
+        -0.9998502391407691,
+        2.017493723732953
+      ],
+      "edge_after_correction": false
+    },
+    {
+      "name": "deep_sweep_absorption",
+      "verdict": "NOT ENOUGH EVIDENCE",
+      "oos_trades": 2,
+      "expectancy_r": -0.25262952624982715,
+      "ci95": [
+        -0.9998466374330963,
+        0.494587584933442
+      ],
+      "ci_corrected": [
+        -0.9998466374330963,
+        0.494587584933442
+      ],
+      "edge_after_correction": false
+    }
+  ],
+  "account": {
+    "stats": {
+      "Trades": 0,
+      "Win rate": "0%",
+      "Avg win (R)": "0.00",
+      "Avg loss (R)": "0.00",
+      "Expectancy (R)": "0.000",
+      "Profit factor": "n/a",
+      "Net P&L": "+0.00",
+      "Return": "+0.0%",
+      "Max drawdown": "0.0%",
+      "Sharpe": "n/a",
+      "Sortino": "n/a",
+      "Avg hold (h)": "0.0"
+    },
+    "skipped": {
+      "smallest order above the max order value": 687
+    }
+  },
+  "headline": "None of the 16 strategies shows an edge after correcting for 16 tests."
+}

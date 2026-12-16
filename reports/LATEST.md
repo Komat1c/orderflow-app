@@ -1,123 +1,50 @@
-# Backtest: BTCUSDT, ETHUSDT · profile `deep_sweep`
+# Backtest: all strategies · BTCUSDT, ETHUSDT
 
-**Period evaluated:** 2025-01-01 → 2025-12-31 (Cairo sessions) · **Generated:** 2026-12-16 02:25 UTC
+**Period evaluated:** 2026-10-17 → 2026-12-15 (Cairo sessions) · **Generated:** 2026-12-16 08:57 UTC
 
-## Verdict: NO EDGE OUT OF SAMPLE
+16 strategies scored on **the same replay** of every real trade (each also has its own full report: tap its name).
 
-Out-of-sample expectancy -0.264R over 78 trades. Do not trade this live.
+## Result: None of the 16 strategies shows an edge after correcting for 16 tests.
 
-![equity curve](20261215-2216-BTCUSDT-ETHUSDT-deep_sweep/equity.svg)
-
-## Results with the configured thresholds
-
-Score ≥ 0.3, R:R ≥ 1.0, 0.5% risk per trade, max 3 open, 6/day, 2.0% daily loss limit, starting equity 25,000.
-
-| Trades | Win rate | Avg win (R) | Avg loss (R) | Expectancy (R) | Profit factor | Net P&L | Return | Max drawdown | Sharpe | Sortino | Avg hold (h) |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| 78 | 32% | 1.30 | -1.00 | -0.264 | 0.61 | -2,481.33 | -9.9% | 10.6% | -1.76 | -2.26 | 14.0 |
-
-Skipped by portfolio rules: already in a trade on the symbol: 1907, cooldown after a stop-out: 154, max trades per day: 7
-
-## Walk-forward (out-of-sample)
-
-4 time-ordered folds, anchored training window. Thresholds chosen on the training data only, then applied unchanged to the next fold.
-
-| Fold | Train from | Test | Chosen score / R:R | How | Train exp. (R) | Train trades | Test trades | Test exp. (R) |
+| # | Strategy | OOS trades | Win rate | Expectancy (R) | 95% range | Range corrected for 16 tests | Edge after correction | Verdict |
 |---|---|---|---|---|---|---|---|---|
-| 0 | 2025-01-01 | 2025-01-01 → 2025-04-02 | 0.3 / 1.0 | fixed in advance | n/a | 0 | 23 | -0.018 |
-| 1 | 2025-01-01 | 2025-04-02 → 2025-07-02 | 0.3 / 1.0 | fixed in advance | n/a | 0 | 7 | -0.343 |
-| 2 | 2025-01-01 | 2025-07-02 → 2025-10-01 | 0.3 / 1.0 | fixed in advance | n/a | 0 | 21 | -0.649 |
-| 3 | 2025-01-01 | 2025-10-01 → 2025-12-31 | 0.3 / 1.0 | fixed in advance | n/a | 0 | 27 | -0.152 |
+| 1 | [conservative](20261216-0826-BTCUSDT-ETHUSDT-all/conservative/README.md) | 1 | 100% | +4.306 | n/a | n/a | no | NOT ENOUGH EVIDENCE |
+| 2 | [quick_exit](20261216-0826-BTCUSDT-ETHUSDT-all/quick_exit/README.md) | 1 | 100% | +3.873 | n/a | n/a | no | NOT ENOUGH EVIDENCE |
+| 3 | [value_reclaim](20261216-0826-BTCUSDT-ETHUSDT-all/value_reclaim/README.md) | 1 | 100% | +2.634 | n/a | n/a | no | NOT ENOUGH EVIDENCE |
+| 4 | [standard](20261216-0826-BTCUSDT-ETHUSDT-all/standard/README.md) | 2 | 100% | +1.813 | +0.62 to +3.01 | +0.62 to +3.01 | no | NOT ENOUGH EVIDENCE |
+| 5 | [exhaustion](20261216-0826-BTCUSDT-ETHUSDT-all/exhaustion/README.md) | 2 | 50% | +1.653 | -1.00 to +4.31 | -1.00 to +4.31 | no | NOT ENOUGH EVIDENCE |
+| 6 | [mle2_maker](20261216-0826-BTCUSDT-ETHUSDT-all/mle2_maker/README.md) | 5 | 80% | +1.176 | -0.24 to +3.01 | -0.76 to +3.62 | no | NOT ENOUGH EVIDENCE |
+| 7 | [active_reversal](20261216-0826-BTCUSDT-ETHUSDT-all/active_reversal/README.md) | 9 | 67% | +0.943 | -0.27 to +2.52 | -0.66 to +3.43 | no | NOT ENOUGH EVIDENCE |
+| 8 | [seven_day_low](20261216-0826-BTCUSDT-ETHUSDT-all/seven_day_low/README.md) | 4 | 25% | +0.821 | -1.00 to +4.46 | -1.00 to +6.28 | no | NOT ENOUGH EVIDENCE |
+| 9 | [absorption](20261216-0826-BTCUSDT-ETHUSDT-all/absorption/README.md) | 5 | 60% | +0.700 | -0.67 to +2.14 | -1.00 to +3.02 | no | NOT ENOUGH EVIDENCE |
+| 10 | [confluence](20261216-0826-BTCUSDT-ETHUSDT-all/confluence/README.md) | 1 | 100% | +0.617 | n/a | n/a | no | NOT ENOUGH EVIDENCE |
+| 11 | [deep_sweep](20261216-0826-BTCUSDT-ETHUSDT-all/deep_sweep/README.md) | 10 | 60% | +0.449 | -0.35 to +1.31 | -0.70 to +1.69 | no | NOT ENOUGH EVIDENCE |
+| 12 | [fast_test](20261216-0826-BTCUSDT-ETHUSDT-all/fast_test/README.md) | 17 | 41% | +0.151 | -0.54 to +0.92 | -0.80 to +1.36 | no | NOT ENOUGH EVIDENCE |
+| 13 | [buying_tail](20261216-0826-BTCUSDT-ETHUSDT-all/buying_tail/README.md) | 17 | 35% | +0.076 | -0.60 to +0.87 | -0.90 to +1.29 | no | NOT ENOUGH EVIDENCE |
+| 14 | [gamma_support](20261216-0826-BTCUSDT-ETHUSDT-all/gamma_support/README.md) | 0 | n/a | n/a | n/a | n/a | no | NOT ENOUGH EVIDENCE |
+| 15 | [delta_divergence](20261216-0826-BTCUSDT-ETHUSDT-all/delta_divergence/README.md) | 13 | 31% | -0.095 | -0.89 to +1.15 | -1.00 to +2.02 | no | NOT ENOUGH EVIDENCE |
+| 16 | [deep_sweep_absorption](20261216-0826-BTCUSDT-ETHUSDT-all/deep_sweep_absorption/README.md) | 2 | 50% | -0.253 | -1.00 to +0.49 | -1.00 to +0.49 | no | NOT ENOUGH EVIDENCE |
 
-**All test folds together (out-of-sample):**
+**Reading this:** with 16 strategies tested at once, one of them looking good by luck is likely. The corrected range widens each interval so that the chance of ANY lucky pass stays near 5%. Only a strategy whose corrected range is entirely above zero, with at least 30 trades, counts as evidence of an edge, and even then it should be confirmed on another period before real money.
+
+## Your account, as the bot would trade it
+
+All 16 strategies on ONE account, routed like the live bot: each strategy's setups that pass its own thresholds; when several fire on the same coin at the same bar, the highest score wins; then the account's limits (3 open, 6 per day, 2.0% daily loss, one trade per coin, cooldown after a stop-out). Sizing: fixed order value 5–10 USD per trade (scaled by setup quality, Bybit lot sizes). Starting equity 91.41.
+
+![account equity](20261216-0826-BTCUSDT-ETHUSDT-all/account.svg)
 
 | Trades | Win rate | Avg win (R) | Avg loss (R) | Expectancy (R) | Profit factor | Net P&L | Return | Max drawdown | Sharpe | Sortino | Avg hold (h) |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| 78 | 32% | 1.30 | -1.00 | -0.264 | 0.61 | -2,481.33 | -9.9% | 10.6% | -1.76 | -2.26 | 14.0 |
+| 0 | 0% | 0.00 | 0.00 | 0.000 | n/a | +0.00 | +0.0% | 0.0% | n/a | n/a | 0.0 |
 
-95% bootstrap interval for OOS expectancy: -0.514R to +0.003R
+Skipped: smallest order above the max order value: 687
 
-Best thresholds with hindsight on the whole period (in-sample): score ≥ 0.3, R:R ≥ 1.0 → -0.264R over 78 trades.
+**Trades by strategy (who won the routing):**
 
-## Warnings
+_none_
 
-- 1 threshold combinations were tried. The more you try, the more a good-looking result can be luck; trust the out-of-sample numbers, not the best in-sample ones, and do not keep re-tuning to the same data.
-- 4 fold(s) had too few training trades and fell back to the configured thresholds.
-- No GEX history was available, so the gamma component was missing (its weight was redistributed). Save `gex_snapshot` files going forward to test it.
-- No order-book history is available, so iceberg confirmation of absorption is absent in backtests (it is used live).
+## Still different from live
 
-## Breakdown by setup type (configured thresholds)
-
-**low_type**
-
-| low_type | Trades | Win rate | Expectancy (R) | Profit factor |
-|---|---|---|---|---|
-| 3D+7D | 40 | 28% | -0.287 | 0.60 |
-| 3D | 38 | 37% | -0.239 | 0.62 |
-
-**sweep**
-
-| sweep | Trades | Win rate | Expectancy (R) | Profit factor |
-|---|---|---|---|---|
-| follow_through reclaimed | 78 | 32% | -0.264 | 0.61 |
-
-**behavior**
-
-| behavior | Trades | Win rate | Expectancy (R) | Profit factor |
-|---|---|---|---|---|
-| undetermined | 48 | 40% | -0.103 | 0.83 |
-| responsive | 30 | 20% | -0.520 | 0.35 |
-
-**absorption**
-
-| absorption | Trades | Win rate | Expectancy (R) | Profit factor |
-|---|---|---|---|---|
-| none | 66 | 35% | -0.222 | 0.66 |
-| confirmed | 9 | 11% | -0.761 | 0.14 |
-| pending | 3 | 33% | +0.319 | 1.48 |
-
-**exhaustion**
-
-| exhaustion | Trades | Win rate | Expectancy (R) | Profit factor |
-|---|---|---|---|---|
-| low | 72 | 35% | -0.202 | 0.69 |
-| high | 6 | 0% | -0.999 | 0.00 |
-
-**divergence**
-
-| divergence | Trades | Win rate | Expectancy (R) | Profit factor |
-|---|---|---|---|---|
-| no | 67 | 34% | -0.197 | 0.70 |
-| yes | 11 | 18% | -0.670 | 0.18 |
-
-**day_type**
-
-| day_type | Trades | Win rate | Expectancy (R) | Profit factor |
-|---|---|---|---|---|
-| neutral_center | 26 | 23% | -0.430 | 0.44 |
-| neutral_extreme | 16 | 12% | -0.690 | 0.21 |
-| double_distribution_trend | 13 | 62% | +0.427 | 2.11 |
-| normal_variation | 13 | 31% | -0.461 | 0.33 |
-| non_trend | 7 | 43% | -0.248 | 0.57 |
-| trend | 3 | 67% | +1.280 | 4.84 |
-
-**state**
-
-| state | Trades | Win rate | Expectancy (R) | Profit factor |
-|---|---|---|---|---|
-| balance | 50 | 32% | -0.267 | 0.61 |
-| imbalance_up | 28 | 32% | -0.258 | 0.62 |
-
-**gex**
-
-| gex | Trades | Win rate | Expectancy (R) | Profit factor |
-|---|---|---|---|---|
-| unknown | 78 | 32% | -0.264 | 0.61 |
-
-## Method
-
-- Data: Binance USD-M futures `aggTrades` (aggressor side included), prints merged per 1000 ms, price and side (volume at price, delta and highs/lows exact).
-- Each 5-minute bar close runs the live code (scanner, auction context, volume nodes, footprint, absorption, exhaustion, scoring). Setups passing the hard vetoes with score ≥ 0.3 and R:R ≥ 1.0 were simulated tick by tick: entry at the next print + 5 ticks, taker fee 0.050%; stop at the first print at or below it − 5 ticks; targets only when traded 1 tick(s) through, maker fee 0.020%; stop to breakeven after target 1.
-- Portfolio rules applied afterwards in signal order (see above).
-- Candidates per symbol: BTCUSDT: 1011, ETHUSDT: 1135.
-- Files: `trades.csv` (configured), `candidates.csv` (every simulated setup), `summary.json`.
+- The replay uses Binance trades; the bot watches Bybit (prices track closely, the individual trades differ).
+- Order-book icebergs and options gamma are only available from the days the app has recorded them.
+- Not simulated: news pauses, the Asia-session skip and maker (limit) entries of Mle2 Maker, the warm-up after restarts, manual approvals.

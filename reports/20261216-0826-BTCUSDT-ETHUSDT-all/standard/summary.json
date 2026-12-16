@@ -1,0 +1,81 @@
+{
+  "symbols": [
+    "BTCUSDT",
+    "ETHUSDT"
+  ],
+  "first": "2026-10-17",
+  "last": "2026-12-15",
+  "verdict": "NOT ENOUGH EVIDENCE",
+  "configured": {
+    "Trades": 2,
+    "Win rate": "100%",
+    "Avg win (R)": "2.46",
+    "Avg loss (R)": "0.00",
+    "Expectancy (R)": "2.463",
+    "Profit factor": "n/a",
+    "Net P&L": "+617.50",
+    "Return": "+2.5%",
+    "Max drawdown": "0.0%",
+    "Sharpe": "2.80",
+    "Sortino": "n/a",
+    "Avg hold (h)": "31.0"
+  },
+  "oos": {
+    "Trades": 2,
+    "Win rate": "100%",
+    "Avg win (R)": "1.81",
+    "Avg loss (R)": "0.00",
+    "Expectancy (R)": "1.813",
+    "Profit factor": "n/a",
+    "Net P&L": "+454.37",
+    "Return": "+1.8%",
+    "Max drawdown": "0.0%",
+    "Sharpe": "3.34",
+    "Sortino": "n/a",
+    "Avg hold (h)": "32.1"
+  },
+  "oos_ci": [
+    0.6206554450120673,
+    3.005015064442642
+  ],
+  "folds": [
+    {
+      "Fold": 1,
+      "Train from": "2026-10-17",
+      "Test": "2026-10-31 \u2192 2026-11-15",
+      "Chosen score / R:R": "0.6 / 2.0",
+      "How": "default (too few training trades)",
+      "Train exp. (R)": "n/a",
+      "Train trades": 0,
+      "Test trades": 1,
+      "Test exp. (R)": "+0.621"
+    },
+    {
+      "Fold": 2,
+      "Train from": "2026-10-17",
+      "Test": "2026-11-15 \u2192 2026-11-30",
+      "Chosen score / R:R": "0.4 / 2.0",
+      "How": "grid",
+      "Train exp. (R)": "+0.180",
+      "Train trades": 8,
+      "Test trades": 1,
+      "Test exp. (R)": "+3.005"
+    },
+    {
+      "Fold": 3,
+      "Train from": "2026-10-17",
+      "Test": "2026-11-30 \u2192 2026-12-15",
+      "Chosen score / R:R": "0.5 / 2.0",
+      "How": "grid",
+      "Train exp. (R)": "+0.994",
+      "Train trades": 7,
+      "Test trades": 0,
+      "Test exp. (R)": "n/a"
+    }
+  ],
+  "in_sample_best": [
+    0.6,
+    2.5
+  ],
+  "candidates": 694
+}

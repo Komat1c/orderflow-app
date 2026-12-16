@@ -1,0 +1,2 @@
+id,symbol,direction,signal,entry_time,exit_time,score,planned_rr,entry,initial_stop,final_stop,targets,exit_reason,targets_hit,r,pnl_usd,low_type,sweep,behavior,absorption,exhaustion,divergence,day_type,state,gex
+ETHUSDT-2,ETHUSDT,long,2026-11-06T15:10:00.006000+00:00,2026-11-06T15:10:00.074000+00:00,2026-11-08T21:45:03.578000+00:00,0.701,1.56,2219.47,2199.89,2219.67,2250.04 2257.32 2267.72,breakeven stop,1,0.617,77.10,3D,follow_through reclaimed,responsive,pending,low,yes,non_trend,imbalance_up,unknown
