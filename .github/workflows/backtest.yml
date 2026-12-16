@@ -21,7 +21,10 @@ on:
         description: "Optional last day, YYYY-MM-DD (default: yesterday)"
         default: ""
       profile:
-        description: "Optional strategy profile from config/profiles (e.g. deep_sweep)"
+        description: "Strategy profile (e.g. deep_sweep), 'all' (every strategy on one replay) or a comma list"
+        default: ""
+      account:
+        description: "Optional, for the account simulation: equity,min_usd,max_usd[,lot_cap_usd]"
         default: ""
 
 permissions:
@@ -61,19 +64,29 @@ jobs:
           START: ${{ inputs.start }}
           END: ${{ inputs.end }}
           PROFILE: ${{ inputs.profile }}
+          ACCOUNT: ${{ inputs.account }}
         run: |
           set -euo pipefail
           args=(--symbols "$SYMBOLS" --days "$DAYS" --download --jobs 4)
           [ -n "$START" ] && args+=(--start "$START")
           [ -n "$END" ] && args+=(--end "$END")
-          if [ -n "$PROFILE" ]; then
+          tag="$PROFILE"
+          if [[ "$PROFILE" == "all" || "$PROFILE" == *,* ]]; then
+            [[ "$PROFILE" =~ ^[a-z0-9_,]+$ ]] || { echo "bad strategy list: $PROFILE"; exit 1; }
+            args+=(--strategies "$PROFILE")   # one replay, every listed strategy
+            [[ "$PROFILE" == *,* ]] && tag="multi"
+          elif [ -n "$PROFILE" ]; then
             [[ "$PROFILE" =~ ^[a-z0-9_]+$ ]] || { echo "bad profile name: $PROFILE"; exit 1; }
             f="config/profiles/$PROFILE.yaml"
             [ -f "$f" ] || f="config/research/$PROFILE.yaml"   # research-only (e.g. short_highs)
             [ -f "$f" ] || { echo "no profile $PROFILE"; exit 1; }
             args+=(--overrides "$f")
           fi
-          out="reports/$(date -u +%Y%m%d-%H%M)-$(echo "$SYMBOLS" | tr ',' '-')${PROFILE:+-$PROFILE}"
+          if [ -n "$ACCOUNT" ]; then
+            [[ "$ACCOUNT" =~ ^[0-9.,]+$ ]] || { echo "bad account: $ACCOUNT"; exit 1; }
+            args+=(--account "$ACCOUNT")
+          fi
+          out="reports/$(date -u +%Y%m%d-%H%M)-$(echo "$SYMBOLS" | tr ',' '-')${tag:+-$tag}"
           python -m orderflow.backtest "${args[@]}" --out "$out" 2>&1 | tee backtest.log | grep -v " INFO " || true
           test -f "$out/README.md"
           echo "OUT=$out" >> "$GITHUB_ENV"
@@ -83,7 +96,9 @@ jobs:
           git config user.name "Orderflow Backtest"
           git config user.email "orderflow-builder@users.noreply.github.com"
           cp "$OUT/README.md" reports/LATEST.md
-          sed -i "s#](equity.svg)#]($(basename "$OUT")/equity.svg)#" reports/LATEST.md
+          d="$(basename "$OUT")"
+          sed -i -e "s#](equity.svg)#](${d}/equity.svg)#" -e "s#](account.svg)#](${d}/account.svg)#" \
+                 -e "s#](\([a-z0-9_]*\)/README.md)#](${d}/\1/README.md)#g" reports/LATEST.md
           git add reports
           git commit -m "Backtest report $(basename "$OUT") [skip ci]"
           pushed=false

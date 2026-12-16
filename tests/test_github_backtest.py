@@ -38,7 +38,9 @@ class FakeGitHub:
                 {"name": "LATEST.md", "type": "file"},
             ])  # fmt: skip
         if p.endswith("/README.md"):
-            return httpx.Response(200, text="# Backtest\n\n## Verdict: X\n")
+            return httpx.Response(
+                200, text="# Backtest\n\n## Verdict: X\n\n![equity curve](equity.svg)\n"
+            )
         if p.endswith("/equity.svg"):
             return httpx.Response(200, text="<svg/>")
         return httpx.Response(404)
@@ -109,3 +111,17 @@ async def test_refused_token_and_missing_config(gh: Any, monkeypatch: pytest.Mon
     assert not unset.configured
     with pytest.raises(GitHubError, match="Add a GitHub token"):
         await unset.runs()
+
+
+async def test_all_strategies_account_and_sub_reports(gh: Any) -> None:
+    g, fake = gh
+    await g.start(["BTCUSDT"], 30, None, None, "all", PROFILES, account="85.02,5,10,150")
+    body = json.loads(fake.calls[-1].content)
+    assert body["inputs"]["profile"] == "all" and body["inputs"]["account"] == "85.02,5,10,150"
+    with pytest.raises(GitHubError, match="Bad account"):
+        await g.start(["BTCUSDT"], 30, None, None, "all", PROFILES, account="85;rm -rf")
+    r = await g.report("20261216-0100-BTCUSDT-all/absorption")
+    assert r["markdown"].startswith("# Backtest")
+    for bad in ["../x", "a/../../b", "run/sub/deeper"]:
+        with pytest.raises(GitHubError, match="Bad report name"):
+            await g.report(bad)

@@ -115,7 +115,8 @@ def bootstrap_mean_ci(
         return None
     rng = random.Random(seed)
     n = len(values)
-    means = sorted(sum(rng.choice(values) for _ in range(n)) / n for _ in range(samples))
+    vals = list(values)
+    means = sorted(sum(rng.choices(vals, k=n)) / n for _ in range(samples))
     lo = means[int((1 - level) / 2 * samples)]
     hi = means[min(samples - 1, int((1 + level) / 2 * samples))]
     return lo, hi

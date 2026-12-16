@@ -13,7 +13,7 @@ import pytest
 
 from orderflow.backtest import data
 from orderflow.backtest.metrics import bootstrap_mean_ci, max_drawdown, stats
-from orderflow.backtest.portfolio import simulate_portfolio
+from orderflow.backtest.portfolio import AccountSizing, simulate_portfolio
 from orderflow.backtest.report import write_report
 from orderflow.backtest.simulate import Candidate, FillModel, step
 from orderflow.backtest.walkforward import walk_forward
@@ -295,3 +295,59 @@ def test_research_profiles_are_not_app_strategies() -> None:
     s = load_settings(CONFIG_PATH, CONFIG_PATH.parent / "research" / "short_highs.yaml")
     assert s.backtest.mirror_short
     assert "short_highs" not in discover_strategies(CONFIG_PATH.parents[1])
+
+
+# --- many strategies on one replay; the account as the bot trades it ----------------------
+
+
+def test_strategies_must_share_the_market_analysis(settings: Settings, btc: Instrument) -> None:
+    from orderflow.backtest.simulate import simulate_strategies
+
+    ice = settings.iceberg
+    other = settings.model_copy(
+        update={"iceberg": ice.model_copy(update={"max_events_kept": ice.max_events_kept + 1})}
+    )
+    with pytest.raises(ValueError, match="changes the market analysis"):
+        simulate_strategies({"a": settings, "b": other}, btc, [], T0)
+
+
+def test_account_routes_highest_score_and_sizes_like_the_bot(
+    settings: Settings, cal: SessionCalendar
+) -> None:
+    from orderflow.backtest.portfolio import AccountSizing, fixed_order_sizer, simulate_account
+
+    low = closed(cand("a", score=0.65), 60, [100, 90])
+    high = closed(cand("b", score=0.9), 60, [100, 121])  # same coin, same bar: wins routing
+    eth = closed(cand("c", "ETHUSDT", score=0.7, ts=T0 + timedelta(hours=3)), 60, [100, 121])
+    per = {"s1": [low], "s2": [high, eth]}
+    st = {"s1": settings, "s2": settings}
+    res = simulate_account(per, st, settings, cal, 85.0)
+    assert sorted(t.candidate.cid for t in res.taken) == ["b", "c"]
+    assert {t.candidate.tags["strategy"] for t in res.taken} == {"s2"}
+
+    # Fixed $5-10 orders: a coin whose one lot costs more than $10 is skipped, as live.
+    lots = {"BTCUSDT": (1.0, 5.0), "ETHUSDT": (0.01, 5.0)}  # 1 lot of "BTC" at 100 = $100
+    sizing = AccountSizing(5, 10)
+    res2 = simulate_account(
+        per, st, settings, cal, 85.0, lambda ms: fixed_order_sizer(sizing, lots, ms, 3.0)
+    )
+    assert [t.candidate.cid for t in res2.taken] == ["c"]
+    assert res2.skipped == {"smallest order above the max order value": 1}
+    # ETH: score 0.7 vs min 0.6 -> $6.25 -> 0.06 lots at 100 = $6, stop 10 below -> $0.60 risk
+    assert res2.taken[0].risk_usd == pytest.approx(0.06 * 10.0)
+    capped = AccountSizing(5, 10, lot_cap_usd=150)
+    res3 = simulate_account(
+        per, st, settings, cal, 85.0, lambda ms: fixed_order_sizer(capped, lots, ms, 3.0)
+    )
+    assert len(res3.taken) == 2  # one BTC lot allowed by the allowance
+
+
+def test_parse_account() -> None:
+    from orderflow.backtest.__main__ import parse_account
+
+    s = load_settings(CONFIG_PATH)
+    assert parse_account("85,5,10", s) == (85.0, AccountSizing(5, 10, 0.0))
+    assert parse_account("85,5,10,150", s)[1] == AccountSizing(5, 10, 150)
+    with pytest.raises(SystemExit):
+        parse_account("85,10,5", s)
+    assert parse_account(None, s)[1] is None  # % risk sizing by default

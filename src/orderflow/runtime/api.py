@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from orderflow.core.config import SizingMode
 from orderflow.core.models import Venue
 from orderflow.runtime.github_backtest import GitHubBacktests, GitHubError
 
@@ -138,6 +139,21 @@ def gh_profiles(rt: Runtime) -> list[str]:
     from orderflow.runtime.arena import discover_strategies
 
     return discover_strategies(rt.config_dir)
+
+
+def gh_account(rt: Runtime) -> str | None:
+    """The app's account for the backtest's account simulation: equity and the fixed order
+    value per trade (None when sizing is % risk: the backtest then uses its defaults)."""
+    r = rt.s.risk
+    if r.sizing is not SizingMode.FIXED_NOTIONAL:
+        return None
+    equity = rt.equity if rt.equity and rt.equity > 0 else Decimal(
+        str(rt.s.account.paper_starting_balance)
+    )
+    parts = [f"{float(equity):.2f}", f"{r.fixed_notional_min_usd:g}", f"{r.fixed_notional_max_usd:g}"]
+    if r.fixed_notional_lot_cap_usd:
+        parts.append(f"{r.fixed_notional_lot_cap_usd:g}")
+    return ",".join(parts)
 
 
 async def gh_call(fn: Callable[[], Awaitable[Any]]) -> tuple[int, str, bytes]:
@@ -465,7 +481,7 @@ class Api:
                 return bad("days must be an integer")
             return await gh_call(lambda: gh_client(rt).start(
                 gh_syms, gh_days, payload.get("start") or None, payload.get("end") or None,
-                str(payload.get("profile") or "standard"), gh_profiles(rt),
+                str(payload.get("profile") or "standard"), gh_profiles(rt), gh_account(rt),
             ))  # fmt: skip
         if parts == ["arena", "toggle"]:
             from orderflow.runtime.arena_api import toggle_arena_strategy

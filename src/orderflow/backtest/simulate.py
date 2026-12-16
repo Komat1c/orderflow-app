@@ -126,7 +126,9 @@ def step(c: Candidate, price: float, ts: datetime, fm: FillModel) -> None:
             c._filled[i] = True
             c.targets_hit += 1
             last = all(c._filled)
-            _exit(c, tp, fm.maker, c._left if last else alloc, ts, "all targets" if last else "", fm)
+            _exit(
+                c, tp, fm.maker, c._left if last else alloc, ts, "all targets" if last else "", fm
+            )
             if c.closed:
                 return
             if fm.be_after and c.targets_hit >= fm.be_after:
@@ -168,6 +170,32 @@ def tags_for(result: ScanResult, signal: TradeSignal) -> dict[str, str]:
     return t
 
 
+# Sections that decide what the shared replay sees; strategies may differ only elsewhere
+# (scoring, risk, execution, runtime, backtest, ...).
+SCAN_SECTIONS = (
+    "session", "bars", "scanner", "profile", "amt", "volume_nodes", "footprint",
+    "absorption", "iceberg", "exhaustion", "gex",
+)  # fmt: skip
+
+
+def scan_settings_differ(a: Settings, b: Settings) -> list[str]:
+    """Sections that change the market analysis itself (so one replay can't serve both)."""
+    return [s for s in SCAN_SECTIONS if getattr(a, s) != getattr(b, s)]
+
+
+@dataclass
+class _Track:
+    """One strategy's state during a shared replay."""
+
+    settings: Settings
+    fm: FillModel
+    open_c: list[Candidate] = field(default_factory=list)
+    done: list[Candidate] = field(default_factory=list)
+    band_lo: float = math.inf  # empty band: step everything
+    band_hi: float = -math.inf
+    n: int = 0
+
+
 def simulate_symbol(
     settings: Settings,
     instrument: Instrument,
@@ -179,31 +207,58 @@ def simulate_symbol(
 
     ``mirror`` > 0: ``trades`` are mirrored (see data.mirror_trades), so every candidate is
     a short at a high in the real market; fees are charged on the real price."""
-    cal = SessionCalendar.from_settings(settings.session)
-    hb = HistoryBuilder(instrument, settings, cal)
-    fm = replace(FillModel.from_settings(settings, instrument.tick_size), mirror=mirror)
-    bt = settings.backtest
-    interval = parse_interval(settings.footprint.interval)
-    warm = max(settings.scanner.atr_period_sessions, max(settings.scanner.lookback_sessions) + 1)
-    open_c: list[Candidate] = []
-    done: list[Candidate] = []
-    # Fast path: while the price stays strictly between the highest open stop and the lowest
-    # pending target (+ trade-through), no open bracket can change, so stepping is skipped.
-    band_lo, band_hi = math.inf, -math.inf  # empty band: step everything
+    out = simulate_strategies({"": settings}, instrument, trades, evaluate_from, mirror)
+    return out[""]
+
+
+def simulate_strategies(
+    strategies: dict[str, Settings],
+    instrument: Instrument,
+    trades: Iterable[Trade],
+    evaluate_from: datetime,
+    mirror: float = 0.0,
+) -> dict[str, list[Candidate]]:
+    """Replay one symbol ONCE and score every strategy on the same scans.
+
+    The market analysis (scanner, profiles, footprint, ...) runs once per bar close with the
+    first strategy's settings; each strategy then applies its own scoring, study floor and
+    fill model and keeps its own open brackets. All strategies must share the analysis
+    settings (see SCAN_SECTIONS), which every bundled profile does."""
+    if not strategies:
+        return {}
+    names = list(strategies)
+    base = strategies[names[0]]
+    for name in names[1:]:
+        bad = scan_settings_differ(base, strategies[name])
+        if bad:
+            raise ValueError(
+                f"strategy {name!r} changes the market analysis ({', '.join(bad)}): "
+                "it can't share a replay; backtest it on its own"
+            )
+    cal = SessionCalendar.from_settings(base.session)
+    hb = HistoryBuilder(instrument, base, cal)
+    tracks = {
+        name: _Track(st, replace(FillModel.from_settings(st, instrument.tick_size), mirror=mirror))
+        for name, st in strategies.items()
+    }
+    interval = parse_interval(base.footprint.interval)
+    warm = max(base.scanner.atr_period_sessions, max(base.scanner.lookback_sessions) + 1)
     next_scan: datetime | None = None
     last: Trade | None = None
-    n = 0
     for t in trades:
         hb.on_trade(t)
         last = t
         price = float(t.price)
-        if open_c and not band_lo < price < band_hi:
-            for c in open_c:
-                step(c, price, t.ts, fm)
-            if any(c.closed for c in open_c):
-                done += [c for c in open_c if c.closed]
-                open_c = [c for c in open_c if not c.closed]
-            band_lo, band_hi = _band(open_c, fm)
+        for tr in tracks.values():
+            # Fast path: while the price stays strictly between the highest open stop and
+            # the lowest pending target (+ trade-through), no open bracket can change.
+            if tr.open_c and not tr.band_lo < price < tr.band_hi:
+                for c in tr.open_c:
+                    step(c, price, t.ts, tr.fm)
+                if any(c.closed for c in tr.open_c):
+                    tr.done += [c for c in tr.open_c if c.closed]
+                    tr.open_c = [c for c in tr.open_c if not c.closed]
+                tr.band_lo, tr.band_hi = _band(tr.open_c, tr.fm)
         if next_scan is None:
             next_scan = t.ts - (t.ts - _EPOCH) % interval + interval
         if t.ts < next_scan:
@@ -211,30 +266,41 @@ def simulate_symbol(
         next_scan = t.ts - (t.ts - _EPOCH) % interval + interval
         if t.ts < evaluate_from or len(hb.session_bars) < warm:
             continue
-        result = scan_and_analyze(hb.snapshot(closed_bars_only=True), settings, cal)
+        result = scan_and_analyze(hb.snapshot(closed_bars_only=True), base, cal)
         if result is None:
             continue
-        sig = score_setup(result, settings)
-        if sig.vetoes or sig.stop is None or not sig.targets or sig.rr is None or sig.risk is None:
-            continue
-        if sig.coverage < settings.scoring.min_coverage:
-            continue
-        if sig.score < bt.study_min_score or sig.rr < bt.study_min_rr:
-            continue
-        n += 1
-        open_c.append(Candidate(
-            cid=f"{instrument.symbol}-{n}", symbol=instrument.symbol, signal_ts=t.ts,
-            score=sig.score, rr=sig.rr, risk_per_unit=float(sig.risk), stop=float(sig.stop),
-            targets=[(float(x.price), x.allocation) for x in sig.targets],
-            tags=tags_for(result, sig), mirror=fm.mirror,
-        ))  # fmt: skip
-        band_lo, band_hi = math.inf, -math.inf  # the new candidate enters on the next print
-    for c in open_c:  # mark to market at the end of the data
-        if last is not None and c.entry is not None:
-            _exit(c, float(last.price), fm.taker, c._left, last.ts, "end of data", fm)
-            done.append(c)
-    log.info("%s: %d candidates", instrument.symbol, len(done))
-    return sorted(done, key=lambda c: c.signal_ts)
+        for tr in tracks.values():
+            _consider(tr, result, instrument, t.ts)
+    for tr in tracks.values():
+        for c in tr.open_c:  # mark to market at the end of the data
+            if last is not None and c.entry is not None:
+                _exit(c, float(last.price), tr.fm.taker, c._left, last.ts, "end of data", tr.fm)
+                tr.done.append(c)
+    for name, tr in tracks.items():
+        log.info(
+            "%s%s: %d candidates", instrument.symbol, f" [{name}]" if name else "", len(tr.done)
+        )
+    return {name: sorted(tr.done, key=lambda c: c.signal_ts) for name, tr in tracks.items()}
+
+
+def _consider(tr: _Track, result: ScanResult, instrument: Instrument, ts: datetime) -> None:
+    """Score one scan for one strategy; open a candidate if it passes the study floor."""
+    st = tr.settings
+    sig = score_setup(result, st)
+    if sig.vetoes or sig.stop is None or not sig.targets or sig.rr is None or sig.risk is None:
+        return
+    if sig.coverage < st.scoring.min_coverage:
+        return
+    if sig.score < st.backtest.study_min_score or sig.rr < st.backtest.study_min_rr:
+        return
+    tr.n += 1
+    tr.open_c.append(Candidate(
+        cid=f"{instrument.symbol}-{tr.n}", symbol=instrument.symbol, signal_ts=ts,
+        score=sig.score, rr=sig.rr, risk_per_unit=float(sig.risk), stop=float(sig.stop),
+        targets=[(float(x.price), x.allocation) for x in sig.targets],
+        tags=tags_for(result, sig), mirror=tr.fm.mirror,
+    ))  # fmt: skip
+    tr.band_lo, tr.band_hi = math.inf, -math.inf  # the new candidate enters on the next print
 
 
 def _band(open_c: Sequence[Candidate], fm: FillModel) -> tuple[float, float]:

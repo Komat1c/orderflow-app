@@ -19,11 +19,16 @@ from decimal import Decimal
 from pathlib import Path
 
 from orderflow.backtest import data
-from orderflow.backtest.portfolio import simulate_portfolio
-from orderflow.backtest.report import write_report
-from orderflow.backtest.simulate import Candidate, simulate_symbol, warmup_start
+from orderflow.backtest.portfolio import (
+    AccountSizing,
+    fixed_order_sizer,
+    simulate_account,
+    simulate_portfolio,
+)
+from orderflow.backtest.report import StrategyRow, write_report, write_summary
+from orderflow.backtest.simulate import Candidate, simulate_strategies, warmup_start
 from orderflow.backtest.walkforward import walk_forward
-from orderflow.core.config import Settings, load_settings
+from orderflow.core.config import Settings, SizingMode, load_settings
 from orderflow.core.logging_setup import configure_logging
 from orderflow.core.models import AssetClass, Instrument, Trade, Venue
 from orderflow.core.sessions import SessionCalendar
@@ -83,9 +88,30 @@ def infer_tick(trades: Iterator[Trade], inst: Instrument) -> tuple[Instrument, I
     return replace(inst, tick_size=tick), itertools.chain(head, trades)
 
 
-def _run_symbol(args: tuple[str, str | None, Instrument, str, str, bool, bool]) -> list[Candidate]:
-    config, overrides, inst, first_s, last_s, download, demo = args
-    settings = load_settings(config, overrides)
+def strategy_settings(
+    config: str | Path, overrides: str | Path | None, names: list[str] | None
+) -> dict[str, Settings]:
+    """Settings per strategy. ``None``: one unnamed entry (the classic single run, with the
+    lead strategy from the files). Otherwise each named profile is layered on the clean base,
+    exactly as the app's strategy arena does; ``["all"]`` = every bundled strategy."""
+    if not names:
+        return {"": load_settings(config, overrides)}
+    from orderflow.runtime.arena import build_profile_settings, discover_strategies
+
+    root = Path(config).resolve().parent.parent
+    base = load_settings(config, overrides, apply_strategy=False)
+    if names == ["all"]:
+        names = discover_strategies(root)
+    return {n: build_profile_settings(base, root, n) for n in names}
+
+
+RunArgs = tuple[str, str | None, Instrument, str, str, bool, bool, list[str] | None]
+
+
+def _run_symbol(args: RunArgs) -> dict[str, list[Candidate]]:
+    config, overrides, inst, first_s, last_s, download, demo, names = args
+    strategies = strategy_settings(config, overrides, names)
+    settings = next(iter(strategies.values()))  # data, sessions and analysis are shared
     configure_logging(settings.app.log_level, settings.app.log_json)
     cal = SessionCalendar.from_settings(settings.session)
     first, last = date.fromisoformat(first_s), date.fromisoformat(last_s)
@@ -120,7 +146,7 @@ def _run_symbol(args: tuple[str, str | None, Instrument, str, str, bool, bool]) 
         log.info("%s: SHORT test on mirrored data (M = %s)", inst.symbol, m)
         trades = data.mirror_trades(itertools.chain([first_trade], it), m)
         mirror = float(m)
-    return simulate_symbol(settings, inst, trades, evaluate_from, mirror=mirror)
+    return simulate_strategies(strategies, inst, trades, evaluate_from, mirror=mirror)
 
 
 def demo_trades(inst: Instrument, cal: SessionCalendar, first: date, last: date) -> Iterator[Trade]:
@@ -161,6 +187,77 @@ def demo_trades(inst: Instrument, cal: SessionCalendar, first: date, last: date)
     )
 
 
+def parse_account(spec: str | None, settings: Settings) -> tuple[float, AccountSizing | None]:
+    """(starting equity, fixed order sizing or None for % risk) for the account simulation."""
+    if spec:
+        parts = [float(x) for x in spec.split(",")]
+        if len(parts) not in (3, 4) or parts[0] <= 0 or not 0 < parts[1] <= parts[2]:
+            raise SystemExit("--account must be 'equity,min_usd,max_usd[,lot_cap_usd]'")
+        return parts[0], AccountSizing(parts[1], parts[2], parts[3] if len(parts) == 4 else 0.0)
+    r = settings.risk
+    equity = float(settings.account.paper_starting_balance)
+    if r.sizing is SizingMode.FIXED_NOTIONAL:
+        return equity, AccountSizing(
+            r.fixed_notional_min_usd, r.fixed_notional_max_usd, r.fixed_notional_lot_cap_usd
+        )
+    return equity, None
+
+
+def run_many(
+    args: argparse.Namespace, settings: Settings, cal: SessionCalendar, symbols: list[str],
+    first: date, last: date, insts: dict[str, Instrument],
+    results: list[dict[str, list[Candidate]]], names: list[str],
+) -> None:  # fmt: skip
+    """One replay, many strategies: a full report per strategy, a ranking summary and the
+    whole account as the bot would trade it."""
+    strategies = strategy_settings(args.config, args.overrides, names)
+    out = args.out or Path("reports") / (
+        f"{datetime.now(UTC):%Y%m%d-%H%M}-{'-'.join(symbols)}-"
+        + ("all" if names == ["all"] else "multi")
+    )
+    rows: list[StrategyRow] = []
+    per: dict[str, list[Candidate]] = {}
+    for name, st in strategies.items():
+        cands = sorted((c for r in results for c in r[name]), key=lambda c: c.signal_ts)
+        per[name] = cands
+        start_equity = float(st.account.paper_starting_balance)
+        configured = simulate_portfolio(
+            cands, st, cal, st.scoring.min_score, st.scoring.min_rr, start_equity
+        )
+        wf = walk_forward(
+            cands, st, cal, cal.session(first).start, cal.session(last).end, start_equity
+        )
+        per_symbol = {s: len(r[name]) for s, r in zip(symbols, results, strict=True)}
+        v = write_report(
+            out / name, st, cal, symbols, first, last, cands, configured, wf, args.demo,
+            per_symbol, profile=name,
+        )  # fmt: skip
+        rows.append(StrategyRow(name, v, [t.candidate.r for t in wf.oos_taken]))
+    base = load_settings(args.config, args.overrides, apply_strategy=False)
+    equity, sizing = parse_account(args.account, base)
+    account = None
+    if not base.backtest.mirror_short:  # the bot itself only trades longs
+        bybit = load_offline_instruments(
+            args.config.resolve().parent / "instruments.yaml", Venue.BYBIT_LINEAR
+        )
+        lots = {
+            s: (float((bybit.get(s) or insts[s]).lot_size),
+                float((bybit.get(s) or insts[s]).min_notional))
+            for s in symbols
+        }  # fmt: skip
+        sizer_for = (
+            (lambda ms: fixed_order_sizer(sizing, lots, ms, base.execution.max_leverage))
+            if sizing is not None
+            else None
+        )
+        account = simulate_account(per, strategies, base, cal, equity, sizer_for)
+    headline = write_summary(
+        out, base, cal, symbols, first, last, rows, account, sizing, args.demo,
+        account_lots_from="Bybit" if account is not None else "",
+    )  # fmt: skip
+    print(f"{headline}\nreport: {out / 'README.md'}")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -177,7 +274,18 @@ def main() -> None:
     p.add_argument("--jobs", type=int, default=1)
     p.add_argument("--out", type=Path)
     p.add_argument("--demo", action="store_true", help="synthetic data (offline pipeline check)")
+    p.add_argument(
+        "--strategies",
+        help="'all' or a comma list of strategy profiles: one replay, every strategy scored "
+        "on it, a report each plus a summary and the account as the bot would trade it",
+    )
+    p.add_argument(
+        "--account",
+        help="for the account simulation: 'equity,min_usd,max_usd[,lot_cap_usd]' fixed order "
+        "value per trade (as set in the app); default: from the settings files",
+    )
     args = p.parse_args()
+    names = [n.strip() for n in (args.strategies or "").split(",") if n.strip()] or None
 
     settings = load_settings(args.config, args.overrides)
     configure_logging(settings.app.log_level, settings.app.log_json)
@@ -203,6 +311,7 @@ def main() -> None:
             last.isoformat(),
             args.download,
             args.demo,
+            names,
         )
         for s in symbols
     ]
@@ -211,8 +320,11 @@ def main() -> None:
             results = list(pool.map(_run_symbol, jobs))
     else:
         results = [_run_symbol(j) for j in jobs]
-    per_symbol = {s: len(r) for s, r in zip(symbols, results, strict=True)}
-    cands = sorted((c for r in results for c in r), key=lambda c: c.signal_ts)
+    if names:
+        run_many(args, settings, cal, symbols, first, last, insts, results, names)
+        return
+    per_symbol = {s: len(r[""]) for s, r in zip(symbols, results, strict=True)}
+    cands = sorted((c for r in results for c in r[""]), key=lambda c: c.signal_ts)
     start_equity = float(settings.account.paper_starting_balance)
     configured = simulate_portfolio(
         cands, settings, cal, settings.scoring.min_score, settings.scoring.min_rr, start_equity

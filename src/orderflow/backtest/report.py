@@ -226,13 +226,17 @@ def write_report(
         f"**Period evaluated:** {first} → {last} (Cairo sessions) · "
         f"**Generated:** {datetime.now(UTC):%Y-%m-%d %H:%M} UTC",
         "",
-        *([
-            "**SHORT test.** Shorts at 3D/7D *highs*, simulated by replaying the market upside "
-            "down (price flipped, buyers and sellers swapped) through the unchanged long-side "
-            "analysis. Fees are charged on real prices and the CSV files show real prices; "
-            "in the breakdowns below, \"low\" means the high and \"buyers\" the sellers.",
-            "",
-        ] if any(c.mirror for c in cands) else []),
+        *(
+            [
+                "**SHORT test.** Shorts at 3D/7D *highs*, simulated by replaying the market upside "
+                "down (price flipped, buyers and sellers swapped) through the unchanged long-side "
+                "analysis. Fees are charged on real prices and the CSV files show real prices; "
+                'in the breakdowns below, "low" means the high and "buyers" the sellers.',
+                "",
+            ]
+            if any(c.mirror for c in cands)
+            else []
+        ),
         f"## Verdict: {v.label}",
         "",
         v.explanation,
@@ -378,3 +382,142 @@ def _px(x: float | None, mirror: float = 0.0) -> str:
     if x is None:
         return ""
     return f"{(mirror - x) if mirror else x:.10g}"
+
+
+# ------------------------------------------------------------- many strategies, one replay
+
+
+@dataclass(frozen=True)
+class StrategyRow:
+    name: str
+    verdict: Verdict
+    oos_rs: list[float]  # out-of-sample R per trade
+
+
+CORRECTION_MIN_SAMPLES = 20_000  # bootstrap samples for the multiple-testing interval
+
+
+def write_summary(
+    out_dir: Path, settings: Settings, cal: SessionCalendar, symbols: Sequence[str],
+    first: date, last: date, rows: Sequence[StrategyRow], account: PortfolioResult | None,
+    sizing: Any, demo: bool, account_lots_from: str = "",
+) -> str:  # fmt: skip
+    """Ranking of every strategy scored on the same replay, with a multiple-testing check,
+    and the whole account as the bot would trade it. Returns a one-line summary."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    bt = settings.backtest
+    n = max(1, len(rows))
+    level = 1 - 0.05 / n  # Bonferroni: keep the chance of ANY lucky "pass" near 5%
+    samples = max(bt.bootstrap_samples, CORRECTION_MIN_SAMPLES)
+
+    def rng(ci: tuple[float, float] | None) -> str:
+        return "n/a" if ci is None else f"{ci[0]:+.2f} to {ci[1]:+.2f}"
+
+    ranked = []
+    for r in rows:
+        k = len(r.oos_rs)
+        exp = sum(r.oos_rs) / k if k else 0.0
+        ci = bootstrap_mean_ci(r.oos_rs, bt.bootstrap_samples, bt.seed)
+        adj = bootstrap_mean_ci(r.oos_rs, samples, bt.seed, level=level)
+        passes = adj is not None and adj[0] > 0 and k >= bt.min_trades_for_verdict
+        ranked.append((exp, r, k, ci, adj, passes))
+    # enough trades to judge first, then by out-of-sample expectancy
+    ranked.sort(key=lambda x: (x[2] >= bt.min_trades_for_verdict, x[0]), reverse=True)
+    table_rows = [{
+        "#": i + 1, "Strategy": f"[{r.name}]({r.name}/README.md)", "OOS trades": k,
+        "Win rate": f"{sum(x > 0 for x in r.oos_rs) / k:.0%}" if k else "n/a",
+        "Expectancy (R)": f"{exp:+.3f}" if k else "n/a", "95% range": rng(ci),
+        f"Range corrected for {n} tests": rng(adj),
+        "Edge after correction": "YES" if passes else "no", "Verdict": r.verdict.label,
+    } for i, (exp, r, k, ci, adj, passes) in enumerate(ranked)]  # fmt: skip
+    winners = [r.name for (_, r, _, _, _, p) in ranked if p]
+    headline = (
+        f"{len(winners)} of {n} strategies show an edge after correcting for {n} tests: "
+        + ", ".join(winners)
+        if winners
+        else f"None of the {n} strategies shows an edge after correcting for {n} tests."
+    )
+    lines = [
+        f"# Backtest: all strategies · {', '.join(symbols)}",
+        "",
+        f"**Period evaluated:** {first} → {last} (Cairo sessions) · "
+        f"**Generated:** {datetime.now(UTC):%Y-%m-%d %H:%M} UTC",
+        "",
+        f"{n} strategies scored on **the same replay** of every real trade (each also has "
+        "its own full report: tap its name).",
+        "",
+        f"## Result: {headline}",
+        "",
+        table(table_rows),
+        f"**Reading this:** with {n} strategies tested at once, one of them looking good by "
+        "luck is likely. The corrected range widens each interval so that the chance of ANY "
+        f"lucky pass stays near 5%. Only a strategy whose corrected range is entirely above "
+        f"zero, with at least {bt.min_trades_for_verdict} trades, counts as evidence of an "
+        "edge, and even then it should be confirmed on another period before real money.",
+        "",
+    ]
+    summary_account: dict[str, Any] | None = None
+    if account is not None:
+        acc = stats(account, cal, first, last)
+        how = (
+            f"fixed order value {sizing.min_usd:g}–{sizing.max_usd:g} USD per trade "
+            f"(scaled by setup quality, {account_lots_from} lot sizes"
+            + (
+                f", one smallest order allowed up to {sizing.lot_cap_usd:g} USD"
+                if sizing.lot_cap_usd
+                else ""
+            )
+            + ")"
+            if sizing is not None
+            else f"{settings.risk.risk_per_trade_pct}% of equity at risk per trade"
+        )
+        by: dict[str, list[float]] = {}
+        for t in account.taken:
+            by.setdefault(t.candidate.tags.get("strategy", "?"), []).append(t.pnl_usd)
+        won = [{"Strategy": k, "Trades": len(v), "Net P&L": f"{sum(v):+,.2f}"}
+               for k, v in sorted(by.items(), key=lambda kv: -len(kv[1]))]  # fmt: skip
+        (out_dir / "account.svg").write_text(
+            svg_curve({"Account": account.equity_curve}, account.start_equity),
+            encoding="utf-8",
+        )
+        lines += [
+            "## Your account, as the bot would trade it",
+            "",
+            f"All {n} strategies on ONE account, routed like the live bot: each strategy's "
+            "setups that pass its own thresholds; when several fire on the same coin at the "
+            "same bar, the highest score wins; then the account's limits "
+            f"({settings.risk.max_open_trades} open, {settings.risk.max_trades_per_day} per day, "
+            f"{settings.risk.max_daily_loss_pct}% daily loss, one trade per coin, cooldown "
+            f"after a stop-out). Sizing: {how}. Starting equity {account.start_equity:,.2f}.",
+            "",
+            "![account equity](account.svg)",
+            "",
+            table([acc.row()]),
+            "Skipped: " + (", ".join(f"{k}: {v}" for k, v in account.skipped.items()) or "none"),
+            "",
+            "**Trades by strategy (who won the routing):**",
+            "",
+            table(won),
+        ]
+        summary_account = {"stats": acc.row(), "skipped": account.skipped}
+    lines += [
+        "## Still different from live",
+        "",
+        "- The replay uses Binance trades; the bot watches Bybit (prices track closely, the "
+        "individual trades differ).",
+        "- Order-book icebergs and options gamma are only available from the days the app "
+        "has recorded them.",
+        "- Not simulated: news pauses, the Asia-session skip and maker (limit) entries of "
+        "Mle2 Maker, the warm-up after restarts, manual approvals.",
+        *(["- **Synthetic data**: this run only checks the pipeline."] if demo else []),
+        "",
+    ]
+    (out_dir / "README.md").write_text("\n".join(lines), encoding="utf-8")
+    (out_dir / "summary.json").write_text(json.dumps({
+        "symbols": list(symbols), "first": str(first), "last": str(last),
+        "strategies": [{"name": r.name, "verdict": r.verdict.label, "oos_trades": k,
+                        "expectancy_r": exp if k else None, "ci95": ci, "ci_corrected": adj,
+                        "edge_after_correction": p} for (exp, r, k, ci, adj, p) in ranked],
+        "account": summary_account, "headline": headline,
+    }, indent=2, default=str), encoding="utf-8")  # fmt: skip
+    return headline

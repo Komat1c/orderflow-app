@@ -27,7 +27,11 @@ REPO_ENV = "GITHUB_REPO"
 
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _SYMBOL_RE = re.compile(r"^[A-Z0-9]{3,20}$")
-_REPORT_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+# a report folder, or one strategy's report inside an all-strategies run ("run/strategy")
+_REPORT_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*(/[a-z0-9_]+)?$")
+_ACCOUNT_RE = re.compile(r"^\d+(\.\d+)?(,\d+(\.\d+)?){2,3}$")
+ALL_STRATEGIES = "all"
+REPORT_IMAGES = ("equity.svg", "account.svg")
 
 
 class GitHubError(Exception):
@@ -77,7 +81,7 @@ class GitHubBacktests:
 
     async def start(
         self, symbols: list[str], days: int | None, start: str | None, end: str | None,
-        profile: str, profiles: list[str],
+        profile: str, profiles: list[str], account: str | None = None,
     ) -> dict[str, Any]:  # fmt: skip
         syms = [s.strip().upper() for s in symbols if s.strip()]
         if not syms or len(syms) > self.cfg.max_symbols:
@@ -100,10 +104,16 @@ class GitHubBacktests:
             if not 1 <= days <= self.cfg.max_days:
                 raise GitHubError(f"Days must be 1 to {self.cfg.max_days}.")
             inputs["days"] = str(days)
-        if profile and profile != "standard":
+        if profile == ALL_STRATEGIES:
+            inputs["profile"] = ALL_STRATEGIES  # every strategy, one replay
+        elif profile and profile != "standard":
             if profile not in profiles:
                 raise GitHubError(f"Unknown strategy {profile!r}.")
             inputs["profile"] = profile
+        if account:
+            if not _ACCOUNT_RE.match(account):
+                raise GitHubError("Bad account settings.")
+            inputs["account"] = account
         await self._call(
             "POST", f"/actions/workflows/{self.cfg.workflow}/dispatches",
             json={"ref": self.cfg.ref, "inputs": inputs},
@@ -137,23 +147,27 @@ class GitHubBacktests:
         return sorted(names, reverse=True)[: self.cfg.reports_listed]
 
     async def report(self, name: str) -> dict[str, Any]:
-        if not _REPORT_RE.match(name):
+        if not _REPORT_RE.match(name) or ".." in name:
             raise GitHubError("Bad report name.")
         base = f"/contents/{self.cfg.reports_dir}/{name}"
         md = await self._call(
             "GET", f"{base}/README.md", params={"ref": self.cfg.ref},
             accept="application/vnd.github.raw",
         )  # fmt: skip
-        svg: str | None = None
-        try:
-            r = await self._call(
-                "GET", f"{base}/equity.svg", params={"ref": self.cfg.ref},
-                accept="application/vnd.github.raw",
-            )  # fmt: skip
-            svg = base64.b64encode(r.content).decode("ascii")
-        except GitHubError:
-            svg = None
-        return {"name": name, "markdown": md.text, "equity_svg_b64": svg}
+        images: dict[str, str] = {}
+        for img in REPORT_IMAGES:
+            if f"]({img})" not in md.text:
+                continue
+            try:
+                r = await self._call(
+                    "GET", f"{base}/{img}", params={"ref": self.cfg.ref},
+                    accept="application/vnd.github.raw",
+                )  # fmt: skip
+                images[img] = base64.b64encode(r.content).decode("ascii")
+            except GitHubError:
+                continue
+        return {"name": name, "markdown": md.text, "images": images,
+                "equity_svg_b64": images.get("equity.svg")}  # fmt: skip
 
 
 def _iso_day(s: str, what: str) -> date:

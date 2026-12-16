@@ -680,7 +680,8 @@ async function refreshGh() {
   }
   const strat = (d.strategies || ["standard"]).join(",");
   if (strat !== ghStrategiesShown) {
-    $("ghStrategy").innerHTML = d.strategies.map((n) => `<option value="${esc(n)}">${esc(sLabel(n))}</option>`).join("");
+    $("ghStrategy").innerHTML = `<option value="all">All strategies (one replay, ranked)</option>`
+      + d.strategies.map((n) => `<option value="${esc(n)}">${esc(sLabel(n))}</option>`).join("");
     ghStrategiesShown = strat;
   }
   if (d.error) { $("ghRuns").innerHTML = `<p class="muted">${esc(d.error)}</p>`; return; }
@@ -692,10 +693,13 @@ async function refreshGh() {
 
 // Minimal Markdown for the backtest reports: everything is escaped first, then headings,
 // tables, lists, bold, code and the equity-curve image are turned into HTML.
-function mdToHtml(md, svgB64) {
+function mdToHtml(md, images) {
+  const imgs = typeof images === "string" ? { "equity.svg": images } : (images || {});
   const inline = (s) => esc(s)
     .replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
-    .replace(/`([^`]+)`/g, "<code>$1</code>");
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    // links to one strategy's report inside an all-strategies run
+    .replace(/\[([^\]]+)\]\(([a-z0-9_]+)\/README\.md\)/g, `<a href="#" class="ghsub" data-ghsub="$2">$1</a>`);
   const out = []; let table = null; let list = false;
   const flushTable = () => {
     if (!table) return;
@@ -709,7 +713,12 @@ function mdToHtml(md, svgB64) {
     if (/^\|.*\|$/.test(line)) { flushList(); (table = table || []).push(line.slice(1, -1).split("|").map((c) => c.trim())); continue; }
     flushTable();
     const img = line.match(/^!\[[^\]]*\]\(([^)]+)\)$/);
-    if (img) { flushList(); if (svgB64 && /equity\.svg$/.test(img[1])) out.push(`<img alt="equity curve" src="data:image/svg+xml;base64,${svgB64}">`); continue; }
+    if (img) {
+      flushList();
+      const file = img[1].split("/").pop();
+      if (imgs[file]) out.push(`<img alt="${esc(file)}" src="data:image/svg+xml;base64,${imgs[file]}">`);
+      continue;
+    }
     const h = line.match(/^(#{1,3})\s+(.*)$/);
     if (h) { flushList(); out.push(`<h${h[1].length}>${inline(h[2])}</h${h[1].length}>`); continue; }
     const li = line.match(/^[-*]\s+(.*)$/);
@@ -721,16 +730,31 @@ function mdToHtml(md, svgB64) {
   return out.join("");
 }
 
-document.body.addEventListener("click", async (ev) => {
-  const el = ev.target.closest("[data-ghreport]");
-  if (!el) return;
+async function openGhReport(name, parent) {
   const box = $("ghReport");
-  box.hidden = false; box.innerHTML = `<p class="muted">Loading ${esc(el.dataset.ghreport)}…</p>`;
+  box.hidden = false; box.innerHTML = `<p class="muted">Loading ${esc(name)}…</p>`;
   try {
-    const r = await api(`gh/report?name=${encodeURIComponent(el.dataset.ghreport)}`);
-    box.innerHTML = `<div class="row between"><b>${esc(r.name)}</b><button class="small-btn" id="ghClose">Close</button></div>` + mdToHtml(r.markdown, r.equity_svg_b64);
+    const r = await api(`gh/report?name=${encodeURIComponent(name)}`);
+    box.dataset.report = name;
+    const back = parent ? `<button class="small-btn" id="ghBack" data-parent="${esc(parent)}">Back</button> ` : "";
+    box.innerHTML = `<div class="row between"><b>${esc(r.name)}</b><span>${back}<button class="small-btn" id="ghClose">Close</button></span></div>`
+      + mdToHtml(r.markdown, r.images || r.equity_svg_b64);
     box.scrollIntoView({ behavior: "smooth" });
   } catch (e) { box.innerHTML = `<p class="muted">Could not load: ${esc(e.message)}</p>`; }
+}
+
+document.body.addEventListener("click", (ev) => {
+  const el = ev.target.closest("[data-ghreport]");
+  if (el) { openGhReport(el.dataset.ghreport, null); return; }
+  const sub = ev.target.closest("[data-ghsub]");
+  if (sub) {
+    ev.preventDefault();
+    const parent = $("ghReport").dataset.report;
+    openGhReport(`${parent}/${sub.dataset.ghsub}`, parent);
+    return;
+  }
+  const back = ev.target.closest("#ghBack");
+  if (back) openGhReport(back.dataset.parent, null);
 });
 document.body.addEventListener("click", (ev) => { if (ev.target.id === "ghClose") $("ghReport").hidden = true; });
 
