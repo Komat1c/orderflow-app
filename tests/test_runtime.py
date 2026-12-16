@@ -17,7 +17,7 @@ import pytest
 from orderflow.core.config import Feed, load_settings
 from orderflow.core.models import Instrument, Side
 from orderflow.runtime.__main__ import load_offline_instruments
-from orderflow.runtime.api import Api
+from orderflow.runtime.api import Api, scanner_view
 from orderflow.runtime.notifier import TelegramNotifier, format_event
 from orderflow.runtime.service import Runtime
 from orderflow.runtime.warmup import kline_to_trades
@@ -299,3 +299,26 @@ def test_untested_strategies_trade_demo_but_never_real_money(
     assert Runtime._may_route(real, base)
     paper = SimpleNamespace(s=base, venue=Venue.BYBIT_LINEAR)
     assert Runtime._may_route(paper, untested)  # type: ignore[arg-type]
+
+
+async def test_scanner_shows_why_an_accepted_signal_was_not_traded(tmp_path: Path) -> None:
+    rt = await make_runtime(tmp_path, min_live_minutes=60)
+    mark_live(rt, "BTCUSDT", 5)  # only 5 minutes of live data
+    await rt._on_accepted("BTCUSDT", signal())
+    st = rt.views["BTCUSDT"].trade_status
+    assert st is not None and not st[0] and "warm-up: 5/60" in st[1]
+    # The refusal is shown on the scanner every time, even when the event log dedupes it.
+    rt.views["BTCUSDT"].trade_status = None
+    await rt._on_accepted("BTCUSDT", signal())
+    assert rt.views["BTCUSDT"].trade_status is not None
+
+    rt2 = await make_runtime(tmp_path / "b", min_live_minutes=0)
+    mark_live(rt2, "BTCUSDT", 5)
+    await rt2._on_accepted("BTCUSDT", signal())
+    st2 = rt2.views["BTCUSDT"].trade_status
+    assert st2 is not None and st2[0] and st2[1].startswith("order placed")
+    await rt2._on_accepted("BTCUSDT", signal())
+    st3 = rt2.views["BTCUSDT"].trade_status
+    assert st3 is not None and not st3[0] and "already in a trade" in st3[1]
+    row = next(r for r in scanner_view(rt2) if r["symbol"] == "BTCUSDT")
+    assert row["trade_status"]["text"].startswith("already in a trade")

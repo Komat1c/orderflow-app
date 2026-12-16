@@ -78,6 +78,11 @@ class SymbolView:
     last_refusal: tuple[tuple[str, ...], datetime] | None = None
     next_scan: datetime | None = None
     strategy_signals: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # What happened to the last accepted signal on the account: (traded?, text, when)
+    trade_status: tuple[bool, str, datetime] | None = None
+
+    def set_status(self, traded: bool, text: str, now: datetime) -> None:
+        self.trade_status = (traded, text, now)
 
 
 def is_bot_close(rec: ClosedPosition, bot: Sequence[ManagedTrade], window: timedelta) -> bool:
@@ -348,6 +353,12 @@ class Runtime:
                 and name in self.arena.runners
                 and self._may_route(self.arena.runners[name].settings)
             ]
+            go = [n for n, sig in arena_sigs.items() if sig.accepted]
+            if go and not accepted:
+                view.set_status(False, (
+                    f"accepted by {', '.join(go)}, but untested strategies may not trade a "
+                    "real-money account (they trade on demo, testnet and paper)"
+                ), self.now())  # fmt: skip
             if accepted:
                 accepted.sort(
                     key=lambda x: (x[0] == self.s.runtime.strategy, x[1].score),
@@ -362,6 +373,11 @@ class Runtime:
             await self._on_accepted(
                 sym, signal, strategy=self.s.runtime.strategy, strategy_settings=self.s
             )
+        elif any(sig.accepted for sig in arena_sigs.values()):
+            view.set_status(False, (
+                "only the lead strategy trades your account while multi-strategy live is off; "
+                "the GO strategies trade in their own paper accounts (Strategies tab)"
+            ), self.now())  # fmt: skip
 
     def practice_account(self) -> bool:
         """Live mode on an exchange's demo or testnet account (fake money)."""
@@ -388,8 +404,10 @@ class Runtime:
         assert self.engine is not None
         view = self.views[sym]
         if any(t.symbol == sym for t in self.engine.trades.values()):
+            view.set_status(False, f"already in a trade on {sym} (one trade per symbol)", self.now())
             return
         if any(a.symbol == sym for a in self.approvals.values()):
+            view.set_status(False, "waiting for your approval (Control tab)", self.now())
             return
         live_for = (self.now() - view.live_since) if view.live_since else timedelta(0)
         fast_start = (
@@ -416,21 +434,26 @@ class Runtime:
                 strategy_settings=strategy_settings,
             )
             self.approvals[a.approval_id] = a
+            view.set_status(False, "waiting for your approval (Control tab)", now)
             self.emit("approval_needed", {
                 "approval_id": a.approval_id, "symbol": sym, "score": round(signal.score, 2),
                 "rr": round(signal.rr or 0, 2), "expires_s": int(self.s.runtime.approval_timeout_s),
             })  # fmt: skip
             return
-        _, reasons = await self.engine.submit(
+        trade, reasons = await self.engine.submit(
             signal, strategy=strategy or self.s.runtime.strategy, strategy_settings=strategy_settings
         )
         if reasons:
             self._refused(sym, reasons)
+        elif trade is not None:
+            name = strategy or self.s.runtime.strategy
+            view.set_status(True, f"order placed ({name})", self.now())
 
     def _refused(self, sym: str, reasons: list[str]) -> None:
         view = self.views[sym]
         key = tuple(reasons)
         now = self.now()
+        view.set_status(False, "; ".join(reasons), now)  # always shown on the scanner
         if (
             view.last_refusal
             and view.last_refusal[0] == key
