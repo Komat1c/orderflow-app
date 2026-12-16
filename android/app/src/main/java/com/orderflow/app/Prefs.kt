@@ -184,11 +184,19 @@ object Prefs {
             .filter { it == STANDARD_STRATEGY || PROFILE_RE.matches(it) }
             .distinct()
         // Strategies added by an app update since the user last saved Settings start active.
-        val known = get(ctx, "known_strategies", "").split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-        val added = if (known.isEmpty()) emptyList() else all.filter { it !in known && it !in picked }
+        // Saves from before "known_strategies" existed knew exactly the original set.
+        val known = get(ctx, "known_strategies", "").split(",").map { it.trim() }.filter { it.isNotEmpty() }
+            .toSet().ifEmpty { LEGACY_KNOWN_STRATEGIES }
+        val added = all.filter { it !in known && it !in picked }
         val active = picked + added
         return if (active.isEmpty()) listOf(strategy(ctx)) else active
     }
+
+    /** The strategies that existed before the app started remembering this (build 26). */
+    private val LEGACY_KNOWN_STRATEGIES = setOf(
+        "standard", "active_reversal", "conservative", "deep_sweep", "fast_test", "mle2_maker",
+        "absorption", "exhaustion", "delta_divergence", "value_reclaim", "gamma_support",
+    )
 
     /** Remember which strategies existed when the user saved, so later ones auto-activate. */
     fun knownStrategiesValue(ctx: Context): String = strategies(ctx).joinToString(",")

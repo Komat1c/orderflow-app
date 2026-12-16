@@ -219,6 +219,16 @@
     </div>
     <h2>Universe <small class="muted">(closest to a 3D/7D low)</small></h2>
     <div id="universe" class="list small"></div>
+    <h2>Diagnostics <small class="muted">(errors, logs, export)</small></h2>
+    <div class="card">
+      <div id="diagSummary" class="small muted"></div>
+      <p class="small muted">Export makes one zip with the logs, recent errors and events, trades, positions, scanner state, strategy results and settings. API keys, secrets and tokens are removed. Share it with Claude, or upload it to your GitHub repository.</p>
+      <div class="row gap"><button id="diagExport" class="primary small-btn">Export diagnostics</button><button id="diagRefresh" class="small-btn">Refresh</button></div>
+      <div id="diagExports" class="list" style="margin-top:8px"></div>
+      <h3 class="sub-h">Recent warnings and errors</h3>
+      <div id="diagErrors" class="list small"></div>
+    </div>
+
     <h2>Events</h2>
     <div id="events" class="list small"></div>
   </section>

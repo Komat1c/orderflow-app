@@ -49,7 +49,9 @@ class GitHubBacktests:
     def configured(self) -> bool:
         return bool(self.token) and bool(_REPO_RE.match(self.repo))
 
-    async def _call(self, method: str, path: str, **kw: Any) -> httpx.Response:
+    async def _call(
+        self, method: str, path: str, allow_404: bool = False, **kw: Any
+    ) -> httpx.Response:
         if not self.configured:
             raise GitHubError("Add a GitHub token in Settings to run real-data backtests.")
         headers = {
@@ -69,8 +71,11 @@ class GitHubBacktests:
                 await client.aclose()
         if resp.status_code in (401, 403):
             raise GitHubError(
-                "GitHub refused the token (needs Actions: read and write, Contents: read)."
+                "GitHub refused the token. It needs Actions: read and write, and Contents: "
+                "read and write for uploads (logs, recordings)."
             )
+        if resp.status_code == 404 and allow_404:
+            return resp
         if resp.status_code == 404:
             raise GitHubError(f"Not found on GitHub ({self.repo}): check the repository name.")
         if resp.status_code >= 400:
@@ -168,6 +173,44 @@ class GitHubBacktests:
                 continue
         return {"name": name, "markdown": md.text, "images": images,
                 "equity_svg_b64": images.get("equity.svg")}  # fmt: skip
+
+
+class GitHubUploads(GitHubBacktests):
+    """Upload files to a side branch of the repository (diagnostics exports, recordings).
+
+    Side branches keep data out of ``main``: no app build is triggered and the code history
+    stays small. A missing branch is created from ``main``."""
+
+    async def ensure_branch(self, branch: str) -> None:
+        if not _BRANCH_RE.match(branch):
+            raise GitHubError(f"Bad branch name {branch!r}.")
+        r = await self._call("GET", f"/git/ref/heads/{branch}", allow_404=True)
+        if r.status_code != 404:
+            return
+        base = await self._call("GET", f"/git/ref/heads/{self.cfg.ref}")
+        sha = base.json()["object"]["sha"]
+        await self._call("POST", "/git/refs", json={"ref": f"refs/heads/{branch}", "sha": sha})
+
+    async def put_file(self, path: str, content: bytes, message: str, branch: str) -> str:
+        """Create or replace ``path`` on ``branch``; returns the file's web address."""
+        if not _UPLOAD_PATH_RE.match(path) or ".." in path:
+            raise GitHubError(f"Bad upload path {path!r}.")
+        await self.ensure_branch(branch)
+        body: dict[str, Any] = {
+            "message": message, "branch": branch,
+            "content": base64.b64encode(content).decode("ascii"),
+        }  # fmt: skip
+        existing = await self._call(
+            "GET", f"/contents/{path}", allow_404=True, params={"ref": branch}
+        )
+        if existing.status_code == 200:
+            body["sha"] = existing.json().get("sha")
+        r = await self._call("PUT", f"/contents/{path}", json=body)
+        return str((r.json().get("content") or {}).get("html_url") or "")
+
+
+_BRANCH_RE = re.compile(r"^[A-Za-z0-9_.-]{1,60}$")
+_UPLOAD_PATH_RE = re.compile(r"^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+){0,4}$")
 
 
 def _iso_day(s: str, what: str) -> date:

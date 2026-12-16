@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -179,6 +180,36 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun version(): String = packageManager.getPackageInfo(packageName, 0).versionName ?: ""
+
+        /** Share a diagnostics export through Android's share sheet (e.g. to the Claude app). */
+        @JavascriptInterface
+        fun shareExport(name: String) = main.post {
+            if (!Regex("^diagnostics-\\d{8}-\\d{6}\\.zip$").matches(name)) return@post
+            val uri = Uri.parse("content://${ExportProvider.authority(packageName)}/$name")
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "application/zip"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, "Orderflow diagnostics $name")
+                clipData = ClipData.newRawUri(name, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(send, "Share diagnostics"))
+        }.let { }
+
+        /** Keep Settings' active-strategy list in step with the Strategies tab's switches, so a
+         *  restart doesn't undo them. Only names of bundled strategies are accepted. */
+        @JavascriptInterface
+        fun setActiveStrategies(csv: String) = main.post {
+            val all = Prefs.strategies(this@MainActivity).toSet()
+            val picked = csv.split(",").map { it.trim() }.filter { it in all }.distinct()
+            if (picked.isNotEmpty()) {
+                Prefs.save(this@MainActivity, mapOf(
+                    "active_strategies" to picked.joinToString(","),
+                    "known_strategies" to Prefs.knownStrategiesValue(this@MainActivity),
+                ))
+                Prefs.writeOverrides(this@MainActivity)
+            }
+        }.let { }
     }
 
     private fun askBatteryExemption() {

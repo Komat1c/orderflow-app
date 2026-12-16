@@ -381,3 +381,16 @@ github:
   max_symbols: 6
   runs_listed: 8
   reports_listed: 20
+
+# ---------------------------------------------------------------- error log and diagnostics
+# A rotating log file in <data>/logs; warnings and errors are listed on the Control tab, and
+# "Export diagnostics" there zips logs, events, trades, settings and state (secrets removed)
+# to share or upload to GitHub.
+diagnostics:
+  file_level: INFO
+  log_file_mb: 2
+  log_files_kept: 3
+  recent_errors_kept: 300
+  export_days: 30
+  exports_kept: 5
+  upload_branch: diagnostics

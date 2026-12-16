@@ -686,6 +686,18 @@ class RuntimeSettings(_Strict):
     arena_starting_balance: Positive = 10000.0
 
 
+class DiagnosticsSettings(BaseModel):
+    """Error log and exportable diagnostics (orderflow.runtime.diagnostics)."""
+
+    file_level: str = "INFO"  # what goes to the rotating log file
+    log_file_mb: Positive = 2.0
+    log_files_kept: Annotated[int, Field(ge=1, le=20)] = 3
+    recent_errors_kept: Annotated[int, Field(ge=10)] = 300
+    export_days: Annotated[int, Field(ge=1, le=365)] = 30
+    exports_kept: Annotated[int, Field(ge=1, le=50)] = 5
+    upload_branch: str = "diagnostics"  # GitHub branch for uploaded exports
+
+
 class GitHubSettings(BaseModel):
     """Real-data backtests run on GitHub (see orderflow.runtime.github_backtest)."""
 
@@ -780,6 +792,7 @@ class Settings(_Strict):
     backtest: BacktestSettings
     alerts: AlertSettings
     github: GitHubSettings = GitHubSettings()
+    diagnostics: DiagnosticsSettings = DiagnosticsSettings()
 
     @model_validator(mode="after")
     def _bars_available(self) -> Settings:

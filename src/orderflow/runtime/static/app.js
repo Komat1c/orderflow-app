@@ -63,6 +63,7 @@ document.querySelectorAll("nav.bottom-nav button").forEach((b) => b.addEventList
   b.classList.add("active");
   $(`tab-${b.dataset.tab}`).classList.add("active");
   if (b.dataset.tab === "backtest") { loadCacheStatus(); refreshGh(); }
+  if (b.dataset.tab === "control") refreshDiag();
 loadLastBacktest();
   refreshSlow();
 }));
@@ -138,7 +139,11 @@ function renderArena(d) {
     $("arenalist").innerHTML = `<p class="muted">No strategies registered.</p>`;
     return;
   }
-  $("arenalist").innerHTML = rows.map((s) => {
+  const off = rows.filter((s) => !s.enabled);
+  syncActiveStrategies(rows);
+  const head = `<p class="small muted" style="margin:0 0 8px">${rows.length} strategies · ${rows.length - off.length} on · ${off.length} off`
+    + (off.length ? " (switched-off ones are at the bottom; Enable All turns them on)" : "") + `</p>`;
+  $("arenalist").innerHTML = head + rows.map((s) => {
     const pills = [
       s.is_primary ? `<span class="tag live-pill">LEAD</span>` : "",
       s.live_eligible ? `<span class="tag accept">LIVE</span>` : (s.enabled ? `<span class="tag">SHADOW</span>` : `<span class="tag reject">PAUSED</span>`),
@@ -771,3 +776,76 @@ $("ghRunBtn").addEventListener("click", async () => {
 });
 $("ghRefresh").addEventListener("click", refreshGh);
 setInterval(() => { if ($("tab-backtest").classList.contains("active")) refreshGh(); }, 30000);
+
+
+// The Strategies tab's switches are saved to Settings too (the phone app), so a restart
+// keeps them instead of going back to the Settings checklist.
+let syncedActive = null;
+function syncActiveStrategies(rows) {
+  const on = rows.filter((s) => s.enabled).map((s) => s.strategy).sort().join(",");
+  if (!on || on === syncedActive) return;
+  if (syncedActive !== null && window.OrderflowApp && OrderflowApp.setActiveStrategies) {
+    try { OrderflowApp.setActiveStrategies(on); } catch (e) { /* desktop browser: nothing to sync */ }
+  }
+  syncedActive = on;
+}
+
+// ---------------------------------------------------------------- diagnostics (errors + export)
+const kb = (n) => (n >= 1048576 ? `${num(n / 1048576, 1)} MB` : `${num(n / 1024, 0)} KB`);
+let diagGithub = false;
+
+async function refreshDiag() {
+  let d;
+  try { d = await api("diagnostics"); } catch (e) { $("diagErrors").innerHTML = `<p class="muted">Could not load: ${esc(e.message)}</p>`; return; }
+  diagGithub = d.github_configured;
+  $("diagSummary").textContent = `${d.error_count} error${d.error_count === 1 ? "" : "s"} and ${d.warning_count} warning${d.warning_count === 1 ? "" : "s"} since the bot started.`;
+  const canShare = Boolean(window.OrderflowApp && OrderflowApp.shareExport);
+  $("diagExports").innerHTML = d.exports.map((x) => `
+    <div class="item"><div class="top"><span class="sym">${esc(x.name)}</span><span class="muted small">${kb(x.size)}</span></div>
+    <div class="row gap" style="margin-top:6px">
+      <button class="small-btn" data-diag-share="${esc(x.name)}">${canShare ? "Share" : "Download"}</button>
+      <button class="small-btn" data-diag-upload="${esc(x.name)}" ${diagGithub ? "" : "disabled title=\"Add a GitHub token in Settings\""}>Upload to GitHub</button>
+    </div></div>`).join("");
+  $("diagErrors").innerHTML = d.errors.length ? d.errors.map((e) => `
+    <div class="item"><div class="top"><span class="tag ${e.level === "WARNING" ? "" : "neg"}">${esc(e.level)}</span><span class="muted">${time(e.ts)}</span></div>
+    <div class="sub">${esc(e.message)}</div><div class="sub muted">${esc(e.logger)}</div>
+    ${e.trace ? `<details><summary class="small muted">details</summary><pre class="small" style="white-space:pre-wrap">${esc(e.trace)}</pre></details>` : ""}</div>`).join("")
+    : `<p class="muted">No warnings or errors. 👍</p>`;
+}
+
+$("diagExport").addEventListener("click", async () => {
+  $("diagExport").disabled = true;
+  try {
+    const version = window.OrderflowApp && OrderflowApp.version ? OrderflowApp.version() : "browser";
+    const r = await api("diagnostics/export", "POST", { app_version: version });
+    toast(`Export ready (${kb(r.size)})`);
+    await refreshDiag();
+  } catch (e) { toast(e.message); }
+  finally { $("diagExport").disabled = false; }
+});
+$("diagRefresh").addEventListener("click", refreshDiag);
+
+document.body.addEventListener("click", async (ev) => {
+  const share = ev.target.closest("[data-diag-share]");
+  if (share) {
+    const name = share.dataset.diagShare;
+    if (window.OrderflowApp && OrderflowApp.shareExport) { OrderflowApp.shareExport(name); return; }
+    try {  // desktop browser: download with the API token
+      const res = await fetch(`/api/diagnostics/file?name=${encodeURIComponent(name)}`, { headers: { Authorization: `Bearer ${TOKEN}` } });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const url = URL.createObjectURL(await res.blob());
+      const a = document.createElement("a"); a.href = url; a.download = name; a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch (e) { toast(e.message); }
+    return;
+  }
+  const up = ev.target.closest("[data-diag-upload]");
+  if (up) {
+    up.disabled = true;
+    try {
+      const r = await api("diagnostics/upload", "POST", { name: up.dataset.diagUpload });
+      toast(`Uploaded to the '${r.branch}' branch: ${r.path}`);
+    } catch (e) { toast(e.message); }
+    finally { up.disabled = false; }
+  }
+});

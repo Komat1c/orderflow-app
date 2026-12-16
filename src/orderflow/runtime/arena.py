@@ -314,6 +314,9 @@ class StrategyArena:
 
         self.runners: dict[str, StrategyRunner] = {}
         self._arena_dir = self.data_dir / "arena"
+        # Set by the runtime: the account is paper, demo or testnet (no real money), so every
+        # enabled strategy may route there (see Runtime._may_route).
+        self.practice_account = True
 
     async def start(self) -> None:
         self._arena_dir.mkdir(parents=True, exist_ok=True)
@@ -467,7 +470,8 @@ class StrategyArena:
             eq = r.start_equity + realized_sum + upnl
             live_ok = (
                 r.enabled
-                and r.settings.runtime.live_eligible  # paper-only profiles never trade live
+                # untested profiles reach demo/testnet accounts, never real money
+                and (r.settings.runtime.live_eligible or self.practice_account)
                 and (self.multi_strategy_live or name == self.primary_strategy)
             )
             rows.append(

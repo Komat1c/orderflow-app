@@ -17,6 +17,10 @@ Endpoints
   GET  /api/gh                real-data backtests on GitHub: runs and reports
   GET  /api/gh/report?name=   one report (Markdown + equity curve)
   POST /api/gh/run            start a real-data backtest on GitHub
+  GET  /api/diagnostics       recent warnings/errors and the diagnostics exports
+  POST /api/diagnostics/export   build a diagnostics zip (secrets removed)
+  GET  /api/diagnostics/file?name=  download one export
+  POST /api/diagnostics/upload   upload an export to the GitHub 'diagnostics' branch
   GET  /api/events            recent events
   GET  /api/universe          whole-market screen (Bybit): nearest to a low, deep set
   POST /api/kill              engage kill switch   (JSON body {"reason": "..."} optional)
@@ -46,7 +50,8 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from orderflow.core.config import SizingMode
 from orderflow.core.models import Venue
-from orderflow.runtime.github_backtest import GitHubBacktests, GitHubError
+from orderflow.runtime import diagnostics
+from orderflow.runtime.github_backtest import GitHubBacktests, GitHubError, GitHubUploads
 
 if TYPE_CHECKING:
     from orderflow.runtime.service import Runtime
@@ -154,6 +159,26 @@ def gh_account(rt: Runtime) -> str | None:
     if r.fixed_notional_lot_cap_usd:
         parts.append(f"{r.fixed_notional_lot_cap_usd:g}")
     return ",".join(parts)
+
+
+def diagnostics_view(rt: Runtime) -> dict[str, Any]:
+    """Recent warnings/errors (newest first) and the exports on the phone."""
+    errs = diagnostics.recent_errors()
+    return {
+        "errors": list(reversed(errs))[: rt.s.diagnostics.recent_errors_kept],
+        "error_count": sum(e["level"] in ("ERROR", "CRITICAL") for e in errs),
+        "warning_count": sum(e["level"] == "WARNING" for e in errs),
+        "exports": diagnostics.exports(rt.data_dir),
+        "github_configured": gh_client(rt).configured,
+        "upload_branch": rt.s.diagnostics.upload_branch,
+    }
+
+
+async def _upload_export(up: GitHubUploads, path: Path, branch: str) -> dict[str, Any]:
+    url = await up.put_file(
+        f"diagnostics/{path.name}", path.read_bytes(), f"Diagnostics {path.stem}", branch
+    )
+    return {"uploaded": True, "branch": branch, "path": f"diagnostics/{path.name}", "url": url}
 
 
 async def gh_call(fn: Callable[[], Awaitable[Any]]) -> tuple[int, str, bytes]:
@@ -461,6 +486,13 @@ class Api:
                 return ok(job) if job is not None else bad("unknown job", 404)
             if parts == ["gh"]:
                 return await gh_view(rt)
+            if parts == ["diagnostics"]:
+                return ok(diagnostics_view(rt))
+            if parts == ["diagnostics", "file"]:
+                export = diagnostics.export_path(rt.data_dir, query.get("name", [""])[0])
+                if export is None:
+                    return bad("no such export", 404)
+                return 200, "application/zip", export.read_bytes()
             if parts == ["gh", "report"]:
                 name = query.get("name", [""])[0]
                 return await gh_call(lambda: gh_client(rt).report(name))
@@ -470,6 +502,17 @@ class Api:
             return bad("not found", 404)
         if method != "POST":
             return bad("method not allowed", 405)
+        if parts == ["diagnostics", "export"]:
+            app_info = {k: str(v)[:80] for k, v in payload.items() if k in ("app_version", "build")}
+            built = await asyncio.to_thread(diagnostics.build_export, rt, app_info)
+            return ok({"name": built.name, "size": built.stat().st_size, "path": str(built)})
+        if parts == ["diagnostics", "upload"]:
+            to_send = diagnostics.export_path(rt.data_dir, str(payload.get("name") or ""))
+            if to_send is None:
+                return bad("no such export", 404)
+            branch = rt.s.diagnostics.upload_branch
+            up = GitHubUploads(rt.s.github)
+            return await gh_call(lambda: _upload_export(up, to_send, branch))
         if parts == ["gh", "run"]:
             gh_syms = payload.get("symbols")
             if not isinstance(gh_syms, list) or not all(isinstance(x, str) for x in gh_syms):

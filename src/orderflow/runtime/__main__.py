@@ -23,6 +23,7 @@ import yaml
 from orderflow.core.config import Feed, Settings, load_settings
 from orderflow.core.logging_setup import configure_logging
 from orderflow.core.models import AssetClass, Instrument, Venue
+from orderflow.runtime import diagnostics
 from orderflow.runtime.service import Runtime
 
 log = logging.getLogger("orderflow.runtime")
@@ -71,7 +72,10 @@ def build_runtime(
     offline = load_offline_instruments(
         config.resolve().parent / "instruments.yaml", settings.runtime.venue
     )
-    return Runtime(settings, data_dir, project_root, offline, base_settings=base)
+    diagnostics.install(data_dir, settings.diagnostics)
+    rt = Runtime(settings, data_dir, project_root, offline, base_settings=base)
+    rt.overrides_path = overrides
+    return rt
 
 
 _android_lock = threading.Lock()

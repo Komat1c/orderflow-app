@@ -141,6 +141,7 @@ class Runtime:
         self.candle_cache_path: Path | None = None
         self.multi_strategy_live_override: bool | None = None
         self.github: GitHubBacktests | None = None  # created on first use (api.gh_client)
+        self.overrides_path: Path | None = None  # the app's choices file (for diagnostics)
         self.fast_start_override: bool | None = None
         self.paper: PaperBroker | None = None
         self.started: datetime | None = None
@@ -243,6 +244,9 @@ class Runtime:
             self.arena = StrategyArena(
                 self.base_s, self.data_dir, self.config_dir, self.instruments,
                 self.cal, news, clock=self.now,
+            )
+            self.arena.practice_account = (
+                self.s.app.mode is not Mode.LIVE or self.practice_account()
             )
             await self.arena.start()
         self.started = self.now()
