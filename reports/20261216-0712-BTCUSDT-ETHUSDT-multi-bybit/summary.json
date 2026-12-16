@@ -1,0 +1,86 @@
+{
+  "symbols": [
+    "BTCUSDT",
+    "ETHUSDT"
+  ],
+  "first": "2024-03-01",
+  "last": "2024-03-10",
+  "source": "bybit",
+  "strategies": [
+    {
+      "name": "trend_days",
+      "verdict": "NOT ENOUGH EVIDENCE",
+      "oos_trades": 0,
+      "expectancy_r": null,
+      "ci95": null,
+      "ci_corrected": null,
+      "edge_after_correction": false
+    },
+    {
+      "name": "deep_sweep_limit",
+      "verdict": "NOT ENOUGH EVIDENCE",
+      "oos_trades": 2,
+      "expectancy_r": -0.9895509693043427,
+      "ci95": [
+        -0.9896300135287032,
+        -0.9894719250799824
+      ],
+      "ci_corrected": [
+        -0.9896300135287032,
+        -0.9894719250799824
+      ],
+      "edge_after_correction": false
+    },
+    {
+      "name": "deep_sweep",
+      "verdict": "NOT ENOUGH EVIDENCE",
+      "oos_trades": 2,
+      "expectancy_r": -1.0007519641422369,
+      "ci95": [
+        -1.0012645765601504,
+        -1.000239351724323
+      ],
+      "ci_corrected": [
+        -1.0012645765601504,
+        -1.000239351724323
+      ],
+      "edge_after_correction": false
+    },
+    {
+      "name": "confirmed_turn",
+      "verdict": "NOT ENOUGH EVIDENCE",
+      "oos_trades": 2,
+      "expectancy_r": -1.0138146930218555,
+      "ci95": [
+        -1.0273900343193876,
+        -1.000239351724323
+      ],
+      "ci_corrected": [
+        -1.0273900343193876,
+        -1.000239351724323
+      ],
+      "edge_after_correction": false
+    }
+  ],
+  "account": {
+    "stats": {
+      "Trades": 2,
+      "Win rate": "0%",
+      "Avg win (R)": "0.00",
+      "Avg loss (R)": "-1.00",
+      "Expectancy (R)": "-1.001",
+      "Profit factor": "0.00",
+      "Net P&L": "-250.19",
+      "Return": "-1.0%",
+      "Max drawdown": "1.0%",
+      "Sharpe": "-6.04",
+      "Sortino": "-5.73",
+      "Avg hold (h)": "0.1"
+    },
+    "skipped": {
+      "already in a trade on the symbol": 1,
+      "cooldown after a stop-out": 14
+    }
+  },
+  "headline": "None of the 4 strategies shows an edge after correcting for 4 tests."
+}
