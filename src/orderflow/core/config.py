@@ -732,6 +732,12 @@ class BacktestSettings(_Strict):
     embargo_minutes: Annotated[int, Field(ge=0)] = 60
     cost_stress_multiplier: Annotated[float, Field(ge=1.0, le=5.0)] = 2.0
     auto_gate_min_pf: Annotated[float, Field(ge=0.0)] = 1.0
+    # Research: test SHORTS at highs by replaying mirrored data (price -> M - price, buyers
+    # <-> sellers) through the unchanged long-side analysis. M = multiplier x first price,
+    # rounded to the tick; it must stay above every price in the data (raise it for strong
+    # uptrends). Fees are charged on the real price.
+    mirror_short: bool = False
+    mirror_multiplier: Annotated[float, Field(gt=1.0)] = 2.0
 
     @model_validator(mode="after")
     def _grid(self) -> BacktestSettings:

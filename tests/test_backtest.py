@@ -6,6 +6,7 @@ import csv
 import io
 import zipfile
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -247,3 +248,50 @@ def test_fixed_thresholds_make_every_fold_out_of_sample(cal: SessionCalendar) ->
     assert len(wf.folds) == s.backtest.folds
     assert all(f.chosen_from == "fixed in advance" and f.chosen == (0.3, 1.0) for f in wf.folds)
     assert wf.folds[0].test_start == T0 - timedelta(hours=8)
+
+
+# --- research: shorts at highs via mirrored data ------------------------------------------
+
+
+def test_mirror_trades_flips_price_and_aggressor(btc: Instrument) -> None:
+    from orderflow.core.models import Side, Trade
+
+    m = data.mirror_constant(Decimal("100.04"), 2.0, Decimal("0.1"))
+    assert m == Decimal("200.1")  # on the tick grid
+    t = Trade(btc.key, T0, Decimal("100.0"), Decimal(2), Side.BUY, "1")
+    [mt] = data.mirror_trades([t], m)
+    assert mt.price == Decimal("100.1") and mt.aggressor is Side.SELL and mt.size == 2
+    with pytest.raises(ValueError, match="mirror_multiplier"):
+        list(data.mirror_trades([Trade(btc.key, T0, Decimal(201), Decimal(1), Side.BUY, "2")], m))
+
+
+def test_long_on_mirrored_data_is_the_real_short() -> None:
+    """A real short: sell at 100 (-slip), stop 110, one target at 80; fees on real prices."""
+    m, slip, taker, maker = 200.0, 0.5, 0.001, 0.0002
+    fm = FillModel(slip=slip, through=0.0, taker=taker, maker=maker, be_after=0, be_offset=0.0,
+                   mirror=m)  # fmt: skip
+    # mirrored: entry 100, stop 90, target 120
+    c = Candidate("s", "BTCUSDT", T0, 0.7, 2.0, 10.0, 90.0, [(120.0, 1.0)], {}, mirror=m)
+    for i, p in enumerate([100.0, 121.0]):
+        step(c, p, T0 + timedelta(minutes=i), fm)
+    real_entry = 100.0 - slip  # a short sells into the bid: slippage lowers the fill
+    real_pnl = (real_entry - 80.0) - real_entry * taker - 80.0 * maker
+    assert c.exit_reason == "all targets"
+    assert c.pnl_per_unit == pytest.approx(real_pnl)
+    c2 = Candidate("s2", "BTCUSDT", T0, 0.7, 2.0, 10.0, 90.0, [(120.0, 1.0)], {}, mirror=m)
+    for i, p in enumerate([100.0, 89.0]):  # mirrored 89 = real 111: stopped out
+        step(c2, p, T0 + timedelta(minutes=i), fm)
+    real_stop_fill = 111.0 + slip  # buying back above the stop
+    assert c2.pnl_per_unit == pytest.approx(
+        (real_entry - real_stop_fill) - real_entry * taker - real_stop_fill * taker
+    )
+
+
+def test_research_profiles_are_not_app_strategies() -> None:
+    from orderflow.runtime.arena import discover_strategies
+
+    from .conftest import CONFIG_PATH
+
+    s = load_settings(CONFIG_PATH, CONFIG_PATH.parent / "research" / "short_highs.yaml")
+    assert s.backtest.mirror_short
+    assert "short_highs" not in discover_strategies(CONFIG_PATH.parents[1])

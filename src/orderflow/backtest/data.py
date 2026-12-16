@@ -19,6 +19,7 @@ import io
 import logging
 import zipfile
 from collections.abc import Iterable, Iterator
+from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -173,3 +174,25 @@ def _flush(
                 Side.SELL if maker else Side.BUY,
                 str(seq + i),
             )
+
+
+def mirror_constant(first_price: Decimal, multiplier: float, tick: Decimal) -> Decimal:
+    """M for :func:`mirror_trades`: ``multiplier`` x the first price, on the tick grid (so
+    every mirrored price stays on the grid too)."""
+    raw = first_price * Decimal(str(multiplier))
+    return (raw / tick).to_integral_value() * tick
+
+
+def mirror_trades(trades: Iterable[Trade], mirror: Decimal) -> Iterator[Trade]:
+    """Upside-down market for testing shorts with the long-side analysis: price -> M - price
+    (highs become lows; absolute distances, ATR and the tick grid are preserved) and the
+    aggressor side flips (aggressive buying becomes aggressive selling)."""
+    for t in trades:
+        price = mirror - t.price
+        if price <= 0:
+            raise ValueError(
+                f"{t.instrument_key}: price {t.price} is above the mirror constant {mirror}; "
+                "raise backtest.mirror_multiplier"
+            )
+        flipped = Side.SELL if t.aggressor is Side.BUY else Side.BUY
+        yield replace(t, price=price, aggressor=flipped)

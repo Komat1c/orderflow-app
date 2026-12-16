@@ -29,7 +29,7 @@ from __future__ import annotations
 import logging
 import math
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -64,6 +64,7 @@ class Candidate:
     _left: float = 1.0
     _filled: list[bool] = field(default_factory=list)
     initial_stop: float = 0.0
+    mirror: float = 0.0  # >0: a SHORT simulated on mirrored data; real price = mirror - price
 
     def __post_init__(self) -> None:
         self.initial_stop = self.stop  # ``stop`` trails (breakeven); keep the original
@@ -85,6 +86,10 @@ class FillModel:
     maker: float
     be_after: int
     be_offset: float
+    mirror: float = 0.0  # mirrored data (short test): fees are charged on the real price
+
+    def fee_px(self, px: float) -> float:
+        return self.mirror - px if self.mirror else px
 
     @classmethod
     def from_settings(cls, s: Settings, tick: Decimal) -> FillModel:
@@ -107,31 +112,33 @@ def step(c: Candidate, price: float, ts: datetime, fm: FillModel) -> None:
     if c.entry is None:
         c.entry = price + fm.slip
         c.entry_ts = ts
-        c.pnl_per_unit -= c.entry * fm.taker
+        c.pnl_per_unit -= fm.fee_px(c.entry) * fm.taker
         c._filled = [False] * len(c.targets)
         if c.entry <= c.stop:  # gapped through the stop: flattened at once
-            _exit(c, price - fm.slip, fm.taker, c._left, ts, "entry below stop")
+            _exit(c, price - fm.slip, fm.taker, c._left, ts, "entry below stop", fm)
         return
     if price <= c.stop:
         reason = "breakeven stop" if c.targets_hit and c.stop >= c.entry else "stop"
-        _exit(c, price - fm.slip, fm.taker, c._left, ts, reason)
+        _exit(c, price - fm.slip, fm.taker, c._left, ts, reason, fm)
         return
     for i, (tp, alloc) in enumerate(c.targets):
         if not c._filled[i] and price >= tp + fm.through:
             c._filled[i] = True
             c.targets_hit += 1
             last = all(c._filled)
-            _exit(c, tp, fm.maker, c._left if last else alloc, ts, "all targets" if last else "")
+            _exit(c, tp, fm.maker, c._left if last else alloc, ts, "all targets" if last else "", fm)
             if c.closed:
                 return
             if fm.be_after and c.targets_hit >= fm.be_after:
                 c.stop = max(c.stop, c.entry + fm.be_offset)
 
 
-def _exit(c: Candidate, px: float, fee: float, qty: float, ts: datetime, reason: str) -> None:
+def _exit(
+    c: Candidate, px: float, fee: float, qty: float, ts: datetime, reason: str, fm: FillModel
+) -> None:
     assert c.entry is not None
     qty = min(qty, c._left)
-    c.pnl_per_unit += qty * (px - c.entry) - qty * px * fee
+    c.pnl_per_unit += qty * (px - c.entry) - qty * fm.fee_px(px) * fee
     c._left -= qty
     if c._left <= 1e-12 or reason in ("stop", "breakeven stop", "entry below stop", "end of data"):
         c._left = 0.0
@@ -166,11 +173,15 @@ def simulate_symbol(
     instrument: Instrument,
     trades: Iterable[Trade],
     evaluate_from: datetime,
+    mirror: float = 0.0,
 ) -> list[Candidate]:
-    """Replay one symbol; return every candidate with its simulated outcome."""
+    """Replay one symbol; return every candidate with its simulated outcome.
+
+    ``mirror`` > 0: ``trades`` are mirrored (see data.mirror_trades), so every candidate is
+    a short at a high in the real market; fees are charged on the real price."""
     cal = SessionCalendar.from_settings(settings.session)
     hb = HistoryBuilder(instrument, settings, cal)
-    fm = FillModel.from_settings(settings, instrument.tick_size)
+    fm = replace(FillModel.from_settings(settings, instrument.tick_size), mirror=mirror)
     bt = settings.backtest
     interval = parse_interval(settings.footprint.interval)
     warm = max(settings.scanner.atr_period_sessions, max(settings.scanner.lookback_sessions) + 1)
@@ -215,12 +226,12 @@ def simulate_symbol(
             cid=f"{instrument.symbol}-{n}", symbol=instrument.symbol, signal_ts=t.ts,
             score=sig.score, rr=sig.rr, risk_per_unit=float(sig.risk), stop=float(sig.stop),
             targets=[(float(x.price), x.allocation) for x in sig.targets],
-            tags=tags_for(result, sig),
+            tags=tags_for(result, sig), mirror=fm.mirror,
         ))  # fmt: skip
         band_lo, band_hi = math.inf, -math.inf  # the new candidate enters on the next print
     for c in open_c:  # mark to market at the end of the data
         if last is not None and c.entry is not None:
-            _exit(c, float(last.price), fm.taker, c._left, last.ts, "end of data")
+            _exit(c, float(last.price), fm.taker, c._left, last.ts, "end of data", fm)
             done.append(c)
     log.info("%s: %d candidates", instrument.symbol, len(done))
     return sorted(done, key=lambda c: c.signal_ts)

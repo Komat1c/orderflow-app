@@ -66,7 +66,13 @@ jobs:
           args=(--symbols "$SYMBOLS" --days "$DAYS" --download --jobs 4)
           [ -n "$START" ] && args+=(--start "$START")
           [ -n "$END" ] && args+=(--end "$END")
-          [ -n "$PROFILE" ] && args+=(--overrides "config/profiles/$PROFILE.yaml")
+          if [ -n "$PROFILE" ]; then
+            [[ "$PROFILE" =~ ^[a-z0-9_]+$ ]] || { echo "bad profile name: $PROFILE"; exit 1; }
+            f="config/profiles/$PROFILE.yaml"
+            [ -f "$f" ] || f="config/research/$PROFILE.yaml"   # research-only (e.g. short_highs)
+            [ -f "$f" ] || { echo "no profile $PROFILE"; exit 1; }
+            args+=(--overrides "$f")
+          fi
           out="reports/$(date -u +%Y%m%d-%H%M)-$(echo "$SYMBOLS" | tr ',' '-')${PROFILE:+-$PROFILE}"
           python -m orderflow.backtest "${args[@]}" --out "$out" 2>&1 | tee backtest.log | grep -v " INFO " || true
           test -f "$out/README.md"

@@ -108,7 +108,19 @@ def _run_symbol(args: tuple[str, str | None, Instrument, str, str, bool, bool]) 
         )
     if inst.tick_size == INFER_TICK:
         inst, trades = infer_tick(iter(trades), inst)
-    return simulate_symbol(settings, inst, trades, evaluate_from)
+    mirror = 0.0
+    if settings.backtest.mirror_short:  # research: shorts at highs via mirrored data
+        it = iter(trades)
+        first_trade = next(it, None)
+        if first_trade is None:
+            raise SystemExit(f"{inst.symbol}: no data")
+        m = data.mirror_constant(
+            first_trade.price, settings.backtest.mirror_multiplier, inst.tick_size
+        )
+        log.info("%s: SHORT test on mirrored data (M = %s)", inst.symbol, m)
+        trades = data.mirror_trades(itertools.chain([first_trade], it), m)
+        mirror = float(m)
+    return simulate_symbol(settings, inst, trades, evaluate_from, mirror=mirror)
 
 
 def demo_trades(inst: Instrument, cal: SessionCalendar, first: date, last: date) -> Iterator[Trade]:

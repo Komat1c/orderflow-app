@@ -226,6 +226,13 @@ def write_report(
         f"**Period evaluated:** {first} → {last} (Cairo sessions) · "
         f"**Generated:** {datetime.now(UTC):%Y-%m-%d %H:%M} UTC",
         "",
+        *([
+            "**SHORT test.** Shorts at 3D/7D *highs*, simulated by replaying the market upside "
+            "down (price flipped, buyers and sellers swapped) through the unchanged long-side "
+            "analysis. Fees are charged on real prices and the CSV files show real prices; "
+            "in the breakdowns below, \"low\" means the high and \"buyers\" the sellers.",
+            "",
+        ] if any(c.mirror for c in cands) else []),
         f"## Verdict: {v.label}",
         "",
         v.explanation,
@@ -325,6 +332,7 @@ def _write_csv(path: Path, cands: Sequence[Candidate], pnl: dict[str, float]) ->
             [
                 "id",
                 "symbol",
+                "direction",
                 "signal",
                 "entry_time",
                 "exit_time",
@@ -346,15 +354,16 @@ def _write_csv(path: Path, cands: Sequence[Candidate], pnl: dict[str, float]) ->
                 [
                     c.cid,
                     c.symbol,
+                    "short" if c.mirror else "long",
                     c.signal_ts.isoformat(),
                     c.entry_ts.isoformat() if c.entry_ts else "",
                     c.exit_ts.isoformat() if c.exit_ts else "",
                     f"{c.score:.3f}",
                     f"{c.rr:.2f}",
-                    _px(c.entry),
-                    _px(c.initial_stop),
-                    _px(c.stop),
-                    " ".join(_px(p) for p, _ in c.targets),
+                    _px(c.entry, c.mirror),
+                    _px(c.initial_stop, c.mirror),
+                    _px(c.stop, c.mirror),
+                    " ".join(_px(p, c.mirror) for p, _ in c.targets),
                     c.exit_reason,
                     c.targets_hit,
                     f"{c.r:.3f}",
@@ -364,5 +373,8 @@ def _write_csv(path: Path, cands: Sequence[Candidate], pnl: dict[str, float]) ->
             )
 
 
-def _px(x: float | None) -> str:
-    return "" if x is None else f"{x:.10g}"
+def _px(x: float | None, mirror: float = 0.0) -> str:
+    """A price as text; for a short simulated on mirrored data, the real price."""
+    if x is None:
+        return ""
+    return f"{(mirror - x) if mirror else x:.10g}"

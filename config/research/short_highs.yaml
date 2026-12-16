@@ -1,0 +1,17 @@
+# RESEARCH ONLY, not a live strategy (the app never loads files from config/research).
+#
+# Hypothesis: failed rallies at 3-day / 7-day HIGHS are shortable, the mirror image of the
+# bot's long reversals at lows (which lost in all three real-data tests).
+#
+# Method: the real trades are replayed upside down (price -> M - price, buyers <-> sellers)
+# through the unchanged, already-tested long-side analysis, so every setup is a short at a
+# high. Fees are charged on the real price. Standard rules (including the vetoes, mirrored:
+# shallow sweeps above the high and lows during an uptrend are rejected) and the cooldown.
+#
+# Pre-registered 2026-12-16, before any test: walk-forward over the default grid on
+# BTCUSDT + ETHUSDT, all of 2025. Only if that is positive with a 95% interval above zero:
+# one confirmation run on 2024 (mirror_multiplier 3.0, BTC more than doubled in 2024).
+# Nothing here may be changed after seeing a result.
+backtest:
+  mirror_short: true
+  mirror_multiplier: 2.0
