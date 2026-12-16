@@ -16,6 +16,8 @@ Execution (long setups; see :class:`CostModel`):
   its notional for each boundary crossed while open (configured rate: the recording has no
   funding history).
 * Stress: ``CostModel.mult`` scales fees, spread and slippage (1.5x, 2x).
+* Longs and shorts: a short mirrors a long (stop above, target below, trailing from the
+  lowest close) with real-signed costs; it receives positive funding.
 
 Portfolio (:func:`run_portfolio`): one synchronized clock over every symbol with shared
 equity: one position per symbol, ``max_open`` positions, correlated-cluster slots and
@@ -30,6 +32,7 @@ import heapq
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 
@@ -115,6 +118,7 @@ class Fill:
     net_px: float  # net P&L per unit after every cost
     funding_px: float
     reason: str
+    direction: int = 1  # 1 long, -1 short
 
     @property
     def r(self) -> float:
@@ -167,36 +171,63 @@ def simulate_fill(
     ex: ExitSpec,
     costs: CostModel,
     median_atr: float,
+    direction: int = 1,
+    stop_px: float = math.nan,
+    target_px: float = math.nan,
 ) -> Fill | str:
-    """One trade from a setup, bar by bar (vectorized per window). A string = no trade."""
+    """One trade from a signal, bar by bar (vectorized per window). A string = no trade.
+
+    Shorts (``direction = -1``) run through the same logic on mirrored prices (x = -price:
+    a short's stop above is a long's stop below, its target below a long's target above);
+    costs keep their real sign (a short sells at the bid, buys back at the ask) and a short
+    RECEIVES positive funding. ``stop_px`` / ``target_px`` (real prices) replace the
+    exit spec's stop and target when given."""
+    d = 1 if direction >= 0 else -1
     slip = costs.slippage(atr, median_atr)
     cross = costs.half_spread * costs.mult + slip  # paid on every market order
     taker, maker = costs.taker * costs.mult, costs.maker * costs.mult
+    buy_in, sell_out = 1 + d * cross, 1 - d * cross  # market entry / exit, mirrored space
+
+    def lo(a: int, z: int) -> np.ndarray:
+        return b.l[a:z] if d == 1 else -b.h[a:z]
+
+    def hi(a: int, z: int) -> np.ndarray:
+        return b.h[a:z] if d == 1 else -b.l[a:z]
+
+    def cl(a: int, z: int) -> np.ndarray:
+        return b.c[a:z] if d == 1 else -b.c[a:z]
+
     i = i0 + entry.delay_bars
     if i >= b.n:
         return "no data after the signal"
     if entry.kind == "limit":
-        limit = _floor_tick(last - entry.limit_offset_atr * atr, b.tick)
-        hi = min(b.n, i + max(1, entry.expiry_bars))
-        j = _first(b.l[i:hi] < limit)  # strictly through
+        limit = _floor_tick(d * last - entry.limit_offset_atr * atr, b.tick)
+        top = min(b.n, i + max(1, entry.expiry_bars))
+        j = _first(lo(i, top) < limit)  # strictly through
         if j < 0:
             return "limit entry not filled"
         i += j
-        entry_px, fee_in = limit, limit * maker
+        entry_px, fee_in = limit, abs(limit) * maker
     else:
-        entry_px = b.o[i] * (1 + cross)
-        fee_in = entry_px * taker
+        entry_px = d * b.o[i] * buy_in
+        fee_in = abs(entry_px) * taker
     if ex.recorded:
         stop = stop_rec
         tgts = sorted(targets_rec)
+    elif math.isfinite(stop_px):
+        stop = _floor_tick(d * stop_px, b.tick)
+        tgts = []
     else:
         stop = _floor_tick(session_low - ex.stop_buffer_atr * atr, b.tick)
         tgts = []
     if not (math.isfinite(stop) and stop < entry_px):
-        return "stop not below the entry"
+        return "stop not beyond the entry"
     risk = entry_px - stop
     if not ex.recorded:
-        tgts = [(entry_px + ex.target_r * risk, 1.0)]
+        tp0 = d * target_px if math.isfinite(target_px) else entry_px + ex.target_r * risk
+        if not tp0 > entry_px:
+            return "target not beyond the entry"
+        tgts = [(tp0, 1.0)]
     if not tgts:
         return "no target"
     end = min(b.n, i + max(1, int(ex.max_hold_h * 3600 / b.seconds)))
@@ -212,10 +243,9 @@ def simulate_fill(
     exit_done = False
     while pos < end and not exit_done:
         w = min(end, pos + _WINDOW)
-        lo_, hi_ = b.l[pos:w], b.h[pos:w]
+        lo_, hi_ = lo(pos, w), hi(pos, w)
         if ex.trail_atr > 0:
-            cl = b.c[pos:w]
-            prev = np.maximum.accumulate(np.concatenate([[run_max], cl[:-1]]))
+            prev = np.maximum.accumulate(np.concatenate([[run_max], cl(pos, w)[:-1]]))
             stops = np.maximum(s, prev - ex.trail_atr * atr)
         else:
             stops = np.full(w - pos, s)
@@ -227,22 +257,23 @@ def simulate_fill(
             s = max(s, entry_px)
             be_done = True
             if ex.trail_atr > 0:
-                run_max = max(run_max, float(np.max(b.c[pos : pos + j_be + 1])))
+                run_max = max(run_max, float(np.max(cl(pos, pos + j_be + 1))))
             pos += j_be + 1
             continue
         if j_stop >= 0 and (j_tgt < 0 or j_stop <= j_tgt):  # stop first on a tie
             k = pos + j_stop
             level = float(stops[j_stop])
-            gap = b.o[k] <= level
-            px = (b.o[k] if gap else level) * (1 - cross)
-            pnl += left * (px - entry_px) - left * px * taker
+            o = d * b.o[k]
+            gap = o <= level
+            px = (o if gap else level) * sell_out
+            pnl += left * (px - entry_px) - left * abs(px) * taker
             exit_t, reason, exit_done = int(b.t[k]), "gap stop" if gap else "stop", True
             break
         if j_tgt >= 0:
             k = pos + j_tgt
             tp, alloc = tgts[filled_targets]
             part = min(left, alloc if filled_targets < len(tgts) - 1 else left)
-            pnl += part * (tp - entry_px) - part * tp * maker
+            pnl += part * (tp - entry_px) - part * abs(tp) * maker
             left -= part
             filled_targets += 1
             if left <= 1e-12 or filled_targets >= len(tgts):
@@ -256,24 +287,24 @@ def simulate_fill(
             ):
                 s = max(s, entry_px)
             if ex.trail_atr > 0:
-                run_max = max(run_max, float(np.max(b.c[pos : k + 1])))
+                run_max = max(run_max, float(np.max(cl(pos, k + 1))))
             pos = k + 1
             continue
         if ex.trail_atr > 0:
-            run_max = max(run_max, float(np.max(b.c[pos:w])))
+            run_max = max(run_max, float(np.max(cl(pos, w))))
         pos = w
     if not exit_done:  # time stop (or the data ended): market exit at the last close
         k = end - 1
-        px = b.c[k] * (1 - cross)
-        pnl += left * (px - entry_px) - left * px * taker
+        px = d * b.c[k] * sell_out
+        pnl += left * (px - entry_px) - left * abs(px) * taker
         exit_t = int(b.t[k])
         reason = "time stop" if end < b.n else "end of data"
     entry_t = int(b.t[i])
     funding = 0.0
     if costs.funding_enabled:
         n = exit_t // FUNDING_PERIOD - entry_t // FUNDING_PERIOD
-        funding = max(0, n) * costs.funding_rate_8h * entry_px
-    return Fill(row, sym, entry_t, exit_t, entry_px, risk, pnl - funding, funding, reason)
+        funding = d * max(0, n) * costs.funding_rate_8h * abs(entry_px)  # shorts receive
+    return Fill(row, sym, entry_t, exit_t, abs(entry_px), risk, pnl - funding, funding, reason, d)
 
 
 def run_portfolio(
@@ -288,9 +319,22 @@ def run_portfolio(
     hi: int,
     start_equity: float | None = None,
     cache: dict[tuple[object, ...], Fill | str] | None = None,
+    book: Any = None,
+    direction: np.ndarray | None = None,
+    stop_px: np.ndarray | None = None,
+    target_px: np.ndarray | None = None,
+    medians: Mapping[int, float] | None = None,
 ) -> PortfolioResult:
-    """Take the setups in ``rows`` (indices, time order) whose signal is in [lo, hi)."""
-    s = ds.setups
+    """Take the signals in ``rows`` (indices into ``book``, time order) whose signal is in
+    [lo, hi). ``book`` is the recorded setups (default) or a bar-signal book; per-row
+    ``direction`` (1 long / -1 short), ``stop_px`` and ``target_px`` (aligned with ``rows``)
+    override the exit spec's stop and target; ``medians`` are the fitted median ATRs."""
+    s = ds.setups if book is None else book
+    med_atr = ctx.median_atr if medians is None else medians
+    n_rows = len(rows)
+    dirs = direction if direction is not None else np.ones(n_rows, dtype=np.int64)
+    stops = stop_px if stop_px is not None else np.full(n_rows, np.nan)
+    tgts = target_px if target_px is not None else np.full(n_rows, np.nan)
     res = PortfolioResult(lo, hi, risk.start_equity if start_equity is None else start_equity)
     equity = res.start_equity
     open_sym: dict[int, float] = {}  # symbol -> notional
@@ -325,8 +369,9 @@ def run_portfolio(
             equity += pnl
             open_sym.pop(sym, None)
 
-    sel = rows[(s.ts[rows] >= lo) & (s.ts[rows] < hi)]
-    for r in sel:
+    inside = np.nonzero((s.ts[rows] >= lo) & (s.ts[rows] < hi))[0]
+    for j in inside:
+        r = rows[j]
         ts = int(s.ts[r])
         realise(ts)
         roll(ts)
@@ -354,7 +399,8 @@ def run_portfolio(
         if day_start - equity >= day_start * risk.daily_loss_pct / 100:
             skip("daily loss limit")
             continue
-        key = (int(r), entry, ex, costs)
+        d, sp, tp = int(dirs[j]), float(stops[j]), float(tgts[j])
+        key = (id(s), int(r), d, sp, tp, entry, ex, costs)
         f = cache.get(key) if cache is not None else None
         if f is None:
             b = ds.bars[ds.symbols[sym]]
@@ -371,7 +417,10 @@ def run_portfolio(
                 entry,
                 ex,
                 costs,
-                ctx.median_atr.get(sym, float("nan")),
+                med_atr.get(sym, float("nan")),
+                d,
+                sp,
+                tp,
             )
             if cache is not None:
                 cache[key] = f
@@ -381,7 +430,7 @@ def run_portfolio(
         if f.entry_t < ts:  # cannot happen (entry bar starts after the signal); guard
             raise AssertionError("look-ahead: entry before the signal")
         atr = float(s.num["atr"][r])
-        med = ctx.median_atr.get(sym, atr)
+        med = med_atr.get(sym, atr)
         scale = 1.0
         if risk.sizing == "vol_target" and atr > 0 and math.isfinite(med):
             scale = min(4.0, max(0.25, med / atr))

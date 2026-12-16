@@ -45,7 +45,7 @@ from orderflow.search.simulator import (
     RiskModel,
     run_portfolio,
 )
-from orderflow.search.strategies import FAMILIES, Family, ParamSpec, base_mask, entry_rows
+from orderflow.search.strategies import FAMILIES, Family, ParamSpec, base_mask, selection
 from orderflow.search.validation import (
     Metrics,
     MonteCarlo,
@@ -213,12 +213,26 @@ def evaluate(
 ) -> PortfolioResult:
     ds = _ds()
     p = {**env.fixed.get(fam.name, {}), **params}
-    rows = entry_rows(ds, fam, ctx, p, _base())
+    book, sel = selection(ds, fam, ctx, p, _base())
     entry = fam.entry(p)
     if delay:
         entry = replace(entry, delay_bars=entry.delay_bars + delay)
     return run_portfolio(
-        ds, rows, entry, fam.exit(p), ctx, costs or env.costs, env.risk, w.lo, w.hi, start_equity
+        ds,
+        sel.rows,
+        entry,
+        fam.exit(p),
+        ctx,
+        costs or env.costs,
+        env.risk,
+        w.lo,
+        w.hi,
+        start_equity,
+        book=book,
+        direction=sel.direction,
+        stop_px=sel.stop_px,
+        target_px=sel.target_px,
+        medians=ctx.median_atr_d if fam.book == "bars" else None,
     )
 
 
@@ -300,7 +314,7 @@ def _oos(args: tuple[str, dict[str, Any], int, Env, Split, float, int]) -> dict[
                 "trades": m.trades,
                 "net_return_pct": m.net_return_pct,
                 "expectancy_r": m.expectancy_r,
-                "regime": _regimes(ds, res, ctx),
+                "regime": _regimes(ds, res, ctx, fam),
             }
         )
         eq = res.end_equity
@@ -317,12 +331,17 @@ def _oos(args: tuple[str, dict[str, Any], int, Env, Split, float, int]) -> dict[
     }
 
 
-def _regimes(ds: Dataset, res: PortfolioResult, ctx: FoldContext) -> list[tuple[str, str]]:
-    pct = ctx.atr_percentile(ds)
+def _regimes(
+    ds: Dataset, res: PortfolioResult, ctx: FoldContext, fam: Family
+) -> list[tuple[str, str]]:
+    from orderflow.search.data import bar_book
+
+    book = bar_book(ds) if fam.book == "bars" else ds.setups
+    pct = ctx.atr_percentile(ds, book)
     out = []
     for t in res.trades:
         r = t.fill.row
-        er = ds.setups.er20[r]
+        er = book.er20[r]
         out.append(
             (
                 "trending" if np.isfinite(er) and er > ctx.er_median else "ranging",

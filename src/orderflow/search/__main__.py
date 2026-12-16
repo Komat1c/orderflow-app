@@ -121,17 +121,20 @@ def main(argv: list[str] | None = None) -> int:
     audit = None
     if res.vault_evaluated:
         path = a.audit or a.out / "vault_audit.json"
-        run_count, _ = append_audit(
+        run_count, family_runs, _ = append_audit(
             path,
             chash,
             dataset,
             (res.split.vault.lo, res.split.vault.hi),
             [c.cid for c in res.survivors],
+            names,
         )
-        audit = (run_count, path)
-        if run_count > 1:
+        audit = (run_count, family_runs, path)
+        if family_runs > 1:
             log.warning(
-                "holdout vault of %s evaluated %d times: re-tuning risk", dataset, run_count
+                "holdout vault of %s evaluated %d times for these families: re-tuning risk",
+                dataset,
+                family_runs,
             )
     verdict = write_report(
         a.out, ds, res, cfg, costs, risk, fixed, dataset, chash, calib, audit, names

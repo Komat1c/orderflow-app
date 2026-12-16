@@ -55,26 +55,39 @@ def config_hash(text: str) -> str:
 
 
 def append_audit(
-    path: Path, cfg_hash: str, dataset: str, vault: tuple[int, int], ids: Sequence[str]
-) -> tuple[int, list[dict[str, Any]]]:
+    path: Path,
+    cfg_hash: str,
+    dataset: str,
+    vault: tuple[int, int],
+    ids: Sequence[str],
+    families: Sequence[str] = (),
+) -> tuple[int, int, list[dict[str, Any]]]:
+    """Log a vault evaluation. Returns (evaluations of this vault so far, evaluations that
+    included any of these strategy families, every entry)."""
     entries: list[dict[str, Any]] = []
     if path.exists():
         entries = json.loads(path.read_text(encoding="utf-8"))
     key = f"{dataset}:{_d(vault[0])}:{_d(vault[1])}"
-    run_count = 1 + sum(1 for e in entries if e.get("vault") == key)
+    same = [e for e in entries if e.get("vault") == key]
+    run_count = 1 + len(same)
+    fams = set(families)
+    # entries written before families were logged count as overlapping (be conservative)
+    family_runs = 1 + sum(1 for e in same if not e.get("families") or fams & set(e["families"]))
     entries.append(
         {
             "timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
             "config_hash": cfg_hash,
             "dataset": dataset,
             "vault": key,
+            "families": sorted(fams),
             "candidate_ids": list(ids),
             "run_count": run_count,
+            "family_run_count": family_runs,
         }
     )
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(entries, indent=2), encoding="utf-8")
-    return run_count, entries
+    return run_count, family_runs, entries
 
 
 def merge_audit(target: Path, other: Path) -> None:
@@ -214,7 +227,7 @@ def write_report(
     dataset: str,
     cfg_hash: str,
     calibration: Mapping[str, Any] | None,
-    audit: tuple[int, Path] | None,
+    audit: tuple[int, int, Path] | None,
     families_used: Sequence[str],
 ) -> str:
     from orderflow.search.strategies import FAMILIES
@@ -256,13 +269,23 @@ def write_report(
         "",
     ]
     if audit is not None:
-        run_count, path = audit
-        if run_count > 1:
+        run_count, family_runs, path = audit
+        if family_runs > 1:
             lines += [
                 (
-                    f"> **Warning: the holdout vault of this dataset has now been evaluated "
-                    f"{run_count} times** (see `{path.name}`). Only the first look is a clean "
-                    "test; later ones risk re-tuning to the vault."
+                    f"> **Warning: the holdout vault has now been evaluated {family_runs} times "
+                    f"for these strategy families** (see `{path.name}`). Only the first look is "
+                    "a clean test; later ones risk re-tuning to the vault."
+                ),
+                "",
+            ]
+        elif run_count > 1:
+            lines += [
+                (
+                    "> First look at the holdout vault for these strategy families, but the "
+                    f"vault period was opened {run_count - 1} time(s) before for others (see "
+                    f"`{path.name}`): the research has seen this period, so treat a pass as "
+                    "weaker evidence and confirm it on newer data."
                 ),
                 "",
             ]

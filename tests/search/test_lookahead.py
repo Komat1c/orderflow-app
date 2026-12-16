@@ -105,3 +105,44 @@ def test_recorded_setups_before_t_ignore_the_future() -> None:
         simulate_strategies(st, inst, stream, cal.session(first).start, on_scan=rec)
         rows.append([r for r in rec.rows if datetime.fromisoformat(r[0]) <= cut])
     assert rows[0] and rows[0] == rows[1]
+
+
+def test_bar_signals_before_t_ignore_the_future(synthetic_dir: Path, tmp_path: Path) -> None:
+    from orderflow.search.data import bar_book, daily_range, rolling_vwap
+    from orderflow.search.strategies import FAMILIES, base_mask, selection
+
+    ds = load_dataset(synthetic_dir)
+    cut = int(ds.start + (ds.end - ds.start) * 0.6)
+    cut -= cut % 86_400
+    _mutate_after(synthetic_dir, tmp_path / "mut", cut, 2)
+    dm = load_dataset(tmp_path / "mut")
+    a, b = bar_book(ds), bar_book(dm)
+    before = a.ts <= cut
+    assert np.array_equal(a.ts, b.ts) and np.array_equal(a.i0, b.i0)
+    assert np.all(a.ts[a.i0 >= 0] <= ds.bars["BTCUSDT"].t[-1] + 60)
+    for name in ("atr_d", "er20", "value_1h"):
+        assert np.array_equal(getattr(a, name)[before], getattr(b, name)[before], equal_nan=True)
+    assert np.array_equal(a.num["last"][before], b.num["last"][before])
+    for h in (4, 24):
+        assert np.array_equal(rolling_vwap(ds, a, h)[before], rolling_vwap(dm, b, h)[before],
+                              equal_nan=True)  # fmt: skip
+    for n in (3, 10):
+        for x, y in zip(daily_range(ds, a, n), daily_range(dm, b, n), strict=True):
+            assert np.array_equal(x[before], y[before], equal_nan=True)
+    ctx_a, ctx_b = FoldContext.fit(ds, ds.start, cut), FoldContext.fit(dm, dm.start, cut)
+    p = {"side": "both", "vwap_hours": 12, "entry_dev_atr": 0.3, "stop_atr": 1.0,
+         "target_frac": 1.0, "max_er": 1.0}  # fmt: skip
+    fam = FAMILIES["vwap_stretch"]
+    _, sa = selection(ds, fam, ctx_a, p, base_mask(ds))
+    _, sb = selection(dm, fam, ctx_b, p, base_mask(dm))
+    ka, kb = a.ts[sa.rows] <= cut, b.ts[sb.rows] <= cut
+    assert ka.sum() > 10 and np.array_equal(sa.rows[ka], sb.rows[kb])
+    assert set(np.unique(sa.direction)) == {-1, 1}
+    for x, y in ((sa.direction, sb.direction), (sa.stop_px, sb.stop_px),
+                 (sa.target_px, sb.target_px)):  # fmt: skip
+        assert np.array_equal(x[ka], y[kb])
+    # and a 5-minute row only ever enters after its bar closed
+    bars = ds.bars["BTCUSDT"]
+    m = (a.sym == 0) & (a.i0 >= 0)
+    assert np.all(bars.t[a.i0[m]] >= a.ts[m])
+    assert np.all(bars.t[np.clip(a.i0[m] - 1, 0, None)] < a.ts[m])

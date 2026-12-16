@@ -162,6 +162,7 @@ class Dataset:
     start: int  # first setup ts
     end: int  # last bar end
     daily_atr: dict[str, np.ndarray] = field(default_factory=dict)  # 14-day ATR per UTC day
+    books: dict[int, BarBook] = field(default_factory=dict)  # bar-signal books by step (lazy)
 
     def rows_between(self, lo: int, hi: int) -> np.ndarray:
         """Boolean mask of setups with lo <= ts < hi."""
@@ -409,6 +410,158 @@ def htf_trend(ds: Dataset, tf: str, lookback: int) -> tuple[np.ndarray, np.ndarr
     return ret, er
 
 
+class _NoTargets:
+    """Bar signals carry no recorded structure targets."""
+
+    def __getitem__(self, i: int) -> list[tuple[float, float]]:
+        return []
+
+
+@dataclass
+class BarBook:
+    """Signals on a fixed bar-close grid (default every 5 minutes) built from the recorded
+    price path, for strategy families that do not start from the bot's setups. Same row
+    attributes as :class:`Setups` so the portfolio clock takes either. Everything here is
+    causal: a row at time ``ts`` uses only bars that ended by ``ts`` and enters on the first
+    bar starting at or after ``ts``."""
+
+    step: int
+    ts: np.ndarray
+    sym: np.ndarray
+    i0: np.ndarray
+    num: dict[str, np.ndarray]  # last, atr (= daily ATR), session_low / stop (unused: NaN)
+    atr_d: np.ndarray
+    er20: np.ndarray
+    value_1h: np.ndarray
+    hour: np.ndarray
+    blocked_gap: np.ndarray
+    targets: _NoTargets = field(default_factory=_NoTargets)
+    _cache: dict[tuple[Any, ...], Any] = field(default_factory=dict, repr=False)
+
+    @property
+    def n(self) -> int:
+        return int(self.ts.size)
+
+
+def bar_book(ds: Dataset, step: int = 300, gap_block_seconds: int = 4 * 3600) -> BarBook:
+    """Build (once per dataset) the bar-close signal grid."""
+    hit = ds.books.get(step)
+    if hit is not None:
+        return hit
+    parts = []
+    for si, sym in enumerate(ds.symbols):
+        b = ds.bars[sym]
+        if not b.n:
+            continue
+        k = b.t // step
+        starts, first = np.unique(k, return_index=True)
+        last_i = np.concatenate([first[1:], [b.n]]) - 1
+        ts = (starts + 1) * step  # the bar's close: every 15 s bar in it has ended
+        i0 = np.searchsorted(b.t, ts, side="left")  # the first bar starting at/after it
+        ok = i0 < b.n
+        parts.append((si, ts[ok], i0[ok], b.c[last_i[ok]]))
+    ts = np.concatenate([p[1] for p in parts])
+    order = np.lexsort((np.concatenate([np.full(p[1].size, p[0]) for p in parts]), ts))
+    sym = np.concatenate([np.full(p[1].size, p[0]) for p in parts])[order]
+    ts = ts[order]
+    i0 = np.concatenate([p[2] for p in parts])[order]
+    last = np.concatenate([p[3] for p in parts])[order]
+    n = ts.size
+    atr_d = np.full(n, np.nan)
+    er20 = np.full(n, np.nan)
+    value_1h = np.zeros(n)
+    blocked = np.zeros(n, dtype=bool)
+    for si, name in enumerate(ds.symbols):
+        m = np.nonzero(sym == si)[0]
+        if not m.size:
+            continue
+        b = ds.bars[name]
+        t = ts[m]
+        lo = np.searchsorted(b.t, t - 3600, side="left")
+        value_1h[m] = b.cum_v[i0[m]] - b.cum_v[lo]
+        gap_t = b.t[b.after_gap]
+        if gap_t.size:
+            j = np.searchsorted(gap_t, t, side="right") - 1
+            since = np.where(j >= 0, t - gap_t[np.clip(j, 0, None)], np.inf)
+            blocked[m] = since < gap_block_seconds
+        d = ds.htf[name]["1d"]
+        kd = np.searchsorted(d.start + d.period, t, side="right") - 1
+        kk = np.clip(kd, 0, None)
+        atr_d[m] = np.where(kd >= 0, ds.daily_atr[name][kk], np.nan)
+        k20 = np.clip(kd - 20, 0, None)
+        path = d.cum_abs[kk] - d.cum_abs[k20]
+        move = np.abs(d.close[kk] - d.close[k20])
+        er20[m] = np.where((kd >= 20) & (path > 0), move / np.where(path > 0, path, 1), np.nan)
+    nan = np.full(n, np.nan)
+    book = BarBook(step, ts, sym, i0, {"last": last, "atr": atr_d, "session_low": nan,
+                                        "stop": nan}, atr_d, er20, value_1h,
+                   (ts % DAY) // 3600, blocked)  # fmt: skip
+    ds.books[step] = book
+    return book
+
+
+def rolling_vwap(ds: Dataset, book: BarBook, hours: int) -> np.ndarray:
+    """Volume-weighted average price of the ``hours`` before each row (traded value over
+    traded size; size estimated per 15 s bar as value / typical price)."""
+    key = ("vwap", hours)
+    if key in book._cache:
+        return np.asarray(book._cache[key])
+    out = np.full(book.n, np.nan)
+    for si, name in enumerate(ds.symbols):
+        m = np.nonzero(book.sym == si)[0]
+        if not m.size:
+            continue
+        b = ds.bars[name]
+        typical = (b.h + b.l + b.c) / 3
+        cs = np.concatenate([[0.0], np.cumsum(b.v / typical)])
+        t = book.ts[m]
+        hi = np.searchsorted(b.t, t, side="left")
+        lo = np.searchsorted(b.t, t - hours * 3600, side="left")
+        size = cs[hi] - cs[lo]
+        val = b.cum_v[hi] - b.cum_v[lo]
+        out[m] = np.where(size > 0, val / np.where(size > 0, size, 1), np.nan)
+    if len(book._cache) > 64:
+        book._cache.clear()
+    book._cache[key] = out
+    return out
+
+
+def daily_range(ds: Dataset, book: BarBook, days: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Per row: (high, low, efficiency ratio) of the ``days`` completed UTC days before it."""
+    key = ("range", days)
+    if key in book._cache:
+        h, low, er = book._cache[key]
+        return h, low, er
+    hi_out = np.full(book.n, np.nan)
+    lo_out = np.full(book.n, np.nan)
+    er_out = np.full(book.n, np.nan)
+    for si, name in enumerate(ds.symbols):
+        m = np.nonzero(book.sym == si)[0]
+        if not m.size:
+            continue
+        d = ds.htf[name]["1d"]
+        nd = d.close.size
+        if nd < days:
+            continue
+        win_hi = np.lib.stride_tricks.sliding_window_view(d.high, days).max(axis=1)
+        win_lo = np.lib.stride_tricks.sliding_window_view(d.low, days).min(axis=1)
+        k = np.searchsorted(d.start + d.period, book.ts[m], side="right") - 1  # last done day
+        ok = k >= days - 1
+        w = np.clip(k - (days - 1), 0, win_hi.size - 1)  # window ending at day k
+        hi_out[m] = np.where(ok, win_hi[w], np.nan)
+        lo_out[m] = np.where(ok, win_lo[w], np.nan)
+        kk = np.clip(k, 0, None)
+        kb = np.clip(k - days, 0, None)
+        path = d.cum_abs[kk] - d.cum_abs[kb]
+        move = np.abs(d.close[kk] - d.close[kb])
+        er_out[m] = np.where((k >= days) & (path > 0), move / np.where(path > 0, path, 1),
+                             np.nan)  # fmt: skip
+    if len(book._cache) > 64:
+        book._cache.clear()
+    book._cache[key] = (hi_out, lo_out, er_out)
+    return hi_out, lo_out, er_out
+
+
 @dataclass(frozen=True)
 class FoldContext:
     """Statistics fitted on ONE training window only, frozen for its OOS evaluation."""
@@ -417,12 +570,14 @@ class FoldContext:
     atr_d_sorted: dict[int, np.ndarray]  # symbol index -> sorted daily ATRs (percentiles)
     er_median: float  # trending vs ranging split
     fitted_on: tuple[int, int]
+    median_atr_d: dict[int, float] = field(default_factory=dict)  # median daily ATR
 
     @classmethod
     def fit(cls, ds: Dataset, lo: int, hi: int) -> FoldContext:
         s = ds.setups
         m = ds.rows_between(lo, hi)
         med: dict[int, float] = {}
+        med_d: dict[int, float] = {}
         pct: dict[int, np.ndarray] = {}
         for si, sym in enumerate(ds.symbols):
             atr = s.num["atr"][m & (s.sym == si)]
@@ -432,13 +587,15 @@ class FoldContext:
             inside = (d.start >= lo) & (d.start + d.period <= hi)
             datr = ds.daily_atr[sym][inside]
             pct[si] = np.sort(datr[np.isfinite(datr)])
+            med_d[si] = float(np.median(pct[si])) if pct[si].size else float("nan")
         er = s.er20[m]
         er = er[np.isfinite(er)]
-        return cls(med, pct, float(np.median(er)) if er.size else 0.3, (lo, hi))
+        return cls(med, pct, float(np.median(er)) if er.size else 0.3, (lo, hi), med_d)
 
-    def atr_percentile(self, ds: Dataset) -> np.ndarray:
-        """Every setup's 14-day ATR as a percentile of the TRAINING window's daily values."""
-        s = ds.setups
+    def atr_percentile(self, ds: Dataset, book: Any = None) -> np.ndarray:
+        """Every row's 14-day ATR as a percentile of the TRAINING window's daily values
+        (rows of the recorded setups, or of a bar-signal book)."""
+        s = ds.setups if book is None else book
         out = np.full(s.n, np.nan)
         for si, arr in self.atr_d_sorted.items():
             m = s.sym == si

@@ -7,6 +7,15 @@
     "candidate_ids": [
       "confirmed_turn-a122da2aa4-f0"
     ],
-    "run_count": 1
+    "run_count": 1,
+    "families": [
+      "absorption",
+      "confirmed_turn",
+      "maker_reversal",
+      "sweep_reclaim",
+      "trend_aligned",
+      "value_reclaim"
+    ],
+    "family_run_count": 1
   }
 ]

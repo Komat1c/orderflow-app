@@ -56,10 +56,12 @@ def test_latin_hypercube_covers_every_stratum_and_is_seeded() -> None:
 def test_families_have_four_to_seven_parameters() -> None:
     import yaml
 
-    cfg = yaml.safe_load(Path("config/search/orderflow.yaml").read_text())
+    fams: dict[str, dict] = {}
+    for f in ("orderflow", "mean_reversion"):
+        fams.update(yaml.safe_load(Path(f"config/search/{f}.yaml").read_text())["families"])
     for name, fam in FAMILIES.items():
         assert 4 <= len(fam.tunables) <= 7, name
-        fam.check({k: ParamSpec.parse(k, v) for k, v in cfg["families"][name]["params"].items()})
+        fam.check({k: ParamSpec.parse(k, v) for k, v in fams[name]["params"].items()})
 
 
 def test_zero_edge_null_is_rejected_and_runs_are_reproducible(tmp_path: Path) -> None:
@@ -95,15 +97,17 @@ def test_vault_audit_counts_repeat_evaluations(tmp_path: Path) -> None:
     from orderflow.search.reporting import append_audit, merge_audit
 
     p = tmp_path / "vault_audit.json"
-    n1, _ = append_audit(p, "abc", "setups-v1", (0, 86400), ["x"])
-    n2, entries = append_audit(p, "def", "setups-v1", (0, 86400), ["y"])
-    assert (n1, n2) == (1, 2) and entries[-1]["run_count"] == 2
+    n1, f1, _ = append_audit(p, "abc", "setups-v1", (0, 86400), ["x"], ["a"])
+    n2, f2, entries = append_audit(p, "def", "setups-v1", (0, 86400), ["y"], ["b"])
+    n3, f3, _ = append_audit(p, "ghi", "setups-v1", (0, 86400), ["z"], ["a", "c"])
+    assert (n1, n2, n3) == (1, 2, 3) and entries[-1]["run_count"] == 2
+    assert (f1, f2, f3) == (1, 1, 2)  # new families get a first look; "a" is a re-look
     other = tmp_path / "other.json"
     append_audit(other, "zzz", "setups-v1", (0, 86400), ["z"])
     merge_audit(p, other)
     import json
 
-    assert len(json.loads(p.read_text())) == 3
+    assert len(json.loads(p.read_text())) == 4
 
 
 def test_dataset_round_trip(synthetic_dir: Path) -> None:
@@ -130,3 +134,11 @@ def test_a_planted_edge_is_found(tmp_path: Path) -> None:
     best = board["survivors"][0]
     assert best["family"] == "absorption" and best["params"]["min_absorption"] > 0.5
     assert best["holdout_pass"] and (out / "survivors" / f"{best['strategy_id']}.json").exists()
+
+
+def test_mean_reversion_null_is_rejected(tmp_path: Path) -> None:
+    """Long and short bar strategies on pure noise: nothing may get through."""
+    out = tmp_path / "mr"
+    assert main(["--config", "config/search/mean_reversion.yaml", "--synthetic", "13",
+                 "--synthetic-days", "420", "--budget", "40", "--out", str(out)]) == 0  # fmt: skip
+    assert "NO STRATEGY SURVIVED" in (out / "README.md").read_text()

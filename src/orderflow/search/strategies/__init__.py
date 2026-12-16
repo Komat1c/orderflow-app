@@ -21,7 +21,15 @@ from typing import Any
 
 import numpy as np
 
-from orderflow.search.data import Dataset, FoldContext, htf_trend
+from orderflow.search.data import (
+    BarBook,
+    Dataset,
+    FoldContext,
+    bar_book,
+    daily_range,
+    htf_trend,
+    rolling_vwap,
+)
 from orderflow.search.simulator import EntrySpec, ExitSpec
 
 Params = Mapping[str, Any]
@@ -72,13 +80,28 @@ class ParamSpec:
 
 
 @dataclass(frozen=True)
+class Selection:
+    """Rows of a book to act on (time order), with optional per-row direction (1 long,
+    -1 short) and explicit stop / target prices."""
+
+    rows: np.ndarray
+    direction: np.ndarray | None = None
+    stop_px: np.ndarray | None = None
+    target_px: np.ndarray | None = None
+
+
+@dataclass(frozen=True)
 class Family:
     name: str
     summary: str
     tunables: tuple[str, ...]
-    signal: Callable[[Dataset, FoldContext, Params], np.ndarray]
+    signal: Callable[[Dataset, FoldContext, Params], np.ndarray] | None = None
     entry: Callable[[Params], EntrySpec] = field(default=lambda p: EntrySpec())
     exit: Callable[[Params], ExitSpec] = field(default=lambda p: ExitSpec())
+    # "setups": acts on the bot's recorded setups (long), via ``signal`` (a mask);
+    # "bars": acts on the 5-minute bar-close grid, via ``select`` (long and/or short)
+    book: str = "setups"
+    select: Callable[[Dataset, FoldContext, Params], Selection] | None = None
 
     def check(self, space: Mapping[str, ParamSpec]) -> None:
         if set(space) != set(self.tunables):
@@ -199,6 +222,75 @@ def _trend(ds: Dataset, tf: str, lookback: int) -> tuple[np.ndarray, np.ndarray]
     return hit[1]
 
 
+# --- bar-based families: buy cheap, sell expensive -----------------------------------------
+
+
+def _sides(p: Params) -> tuple[bool, bool]:
+    side = str(p.get("side", "both"))
+    return side in ("long", "both"), side in ("short", "both")
+
+
+def _combine(
+    book: BarBook, long_m: np.ndarray, short_m: np.ndarray,
+    long_stop: np.ndarray, short_stop: np.ndarray, long_tp: np.ndarray, short_tp: np.ndarray,
+) -> Selection:  # fmt: skip
+    ok = ~book.blocked_gap & (book.i0 >= 0)
+    long_m &= ok
+    short_m &= ok
+    rows = np.nonzero(long_m | short_m)[0]
+    is_long = long_m[rows]
+    return Selection(
+        rows,
+        np.where(is_long, 1, -1),
+        np.where(is_long, long_stop[rows], short_stop[rows]),
+        np.where(is_long, long_tp[rows], short_tp[rows]),
+    )
+
+
+def _vwap_stretch(ds: Dataset, ctx: FoldContext, p: Params) -> Selection:
+    """Buy when price is stretched below its rolling VWAP (in daily-ATR units), sell short
+    when stretched above; take profit part or all of the way back to the VWAP."""
+    book = bar_book(ds)
+    vwap = rolling_vwap(ds, book, int(p["vwap_hours"]))
+    last, atr = book.num["last"], book.atr_d
+    good = np.isfinite(vwap) & np.isfinite(atr) & (atr > 0)
+    dev = np.where(good, (last - vwap) / np.where(good, atr, 1), 0.0)
+    calm = np.nan_to_num(book.er20, nan=1.0) <= float(p["max_er"])
+    k = float(p["entry_dev_atr"])
+    want_long, want_short = _sides(p)
+    long_m = good & calm & (dev <= -k) if want_long else np.zeros(book.n, dtype=bool)
+    short_m = good & calm & (dev >= k) if want_short else np.zeros(book.n, dtype=bool)
+    stop_d = float(p["stop_atr"]) * atr
+    tp = last + float(p["target_frac"]) * (vwap - last)
+    return _combine(book, long_m, short_m, last - stop_d, last + stop_d, tp, tp)
+
+
+def _range_trade(ds: Dataset, ctx: FoldContext, p: Params) -> Selection:
+    """In a sideways market (low efficiency ratio over the range), buy near the bottom of
+    the last N days' range and sell short near the top; target a level inside the range."""
+    book = bar_book(ds)
+    hi, lo, er = daily_range(ds, book, int(p["range_days"]))
+    last, atr = book.num["last"], book.atr_d
+    width = hi - lo
+    good = np.isfinite(width) & (width > 0) & np.isfinite(atr) & (atr > 0)
+    calm = np.nan_to_num(er, nan=1.0) <= float(p["max_range_er"])
+    zone = float(p["entry_zone"]) * np.where(good, width, 0.0)
+    want_long, want_short = _sides(p)
+    long_m = (
+        good & calm & (last >= lo) & (last <= lo + zone)
+        if want_long
+        else np.zeros(book.n, dtype=bool)
+    )
+    short_m = (
+        good & calm & (last <= hi) & (last >= hi - zone)
+        if want_short
+        else np.zeros(book.n, dtype=bool)
+    )
+    buf = float(p["stop_buffer_atr"]) * atr
+    lvl = float(p["target_level"]) * np.where(good, width, 0.0)
+    return _combine(book, long_m, short_m, lo - buf, hi + buf, lo + lvl, hi - lvl)
+
+
 FAMILIES: dict[str, Family] = {
     f.name: f
     for f in (
@@ -253,6 +345,24 @@ FAMILIES: dict[str, Family] = {
             exit=lambda p: _exit(p),
         ),
         Family(
+            "vwap_stretch",
+            "Buy far below the rolling VWAP, sell short far above it; exit on the snap back",
+            ("side", "vwap_hours", "entry_dev_atr", "stop_atr", "target_frac", "max_er"),
+            entry=lambda p: EntrySpec(),
+            exit=lambda p: ExitSpec(max_hold_h=float(p.get("max_hold_h", 48))),
+            book="bars",
+            select=_vwap_stretch,
+        ),
+        Family(
+            "range_trade",
+            "Sideways markets only: buy the bottom of the N-day range, sell short the top",
+            ("side", "range_days", "max_range_er", "entry_zone", "stop_buffer_atr", "target_level"),
+            entry=lambda p: EntrySpec(),
+            exit=lambda p: ExitSpec(max_hold_h=float(p.get("max_hold_h", 96))),
+            book="bars",
+            select=_range_trade,
+        ),
+        Family(
             "trend_aligned",
             "Buy lows only inside a higher-timeframe uptrend (4h or daily)",
             (
@@ -274,4 +384,16 @@ def entry_rows(
     ds: Dataset, fam: Family, ctx: FoldContext, p: Params, base: np.ndarray
 ) -> np.ndarray:
     """Indices (time order) of the setups this parameter set would act on."""
+    if fam.signal is None:
+        raise ValueError(f"{fam.name} acts on bars: use selection()")
     return np.nonzero(base & fam.signal(ds, ctx, p))[0]
+
+
+def selection(
+    ds: Dataset, fam: Family, ctx: FoldContext, p: Params, base: np.ndarray
+) -> tuple[Any, Selection]:
+    """(book, selection) for any family."""
+    if fam.book == "bars":
+        assert fam.select is not None
+        return bar_book(ds), fam.select(ds, ctx, p)
+    return ds.setups, Selection(entry_rows(ds, fam, ctx, p, base))

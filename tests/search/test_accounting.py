@@ -173,3 +173,50 @@ def test_shared_equity_slots_and_clusters() -> None:
     risk_usd = 25_000 * 0.005
     r = run_portfolio(ds, rows[:1], EntrySpec(), ex, ctx, FREE, RiskModel(), 0, 2**40)  # type: ignore[arg-type]
     assert r.trades[0].qty == pytest.approx(risk_usd / 1.5)  # risk / (100 - 98.5)
+
+
+def test_short_mirrors_a_long_with_real_signed_costs_and_funding() -> None:
+    c = CostModel(maker=0.0002, taker=0.00055, half_spread=0.0001, base_slippage=0.0003,
+                  vol_slope_k=0.0, funding_enabled=True, funding_rate_8h=0.0001)  # fmt: skip
+    start = T0 - 120
+    rows = [(start, 100, 100, 100, 100), (start + 60, 100, 100.2, 99.8, 100)]
+    rows += [(start + 120 + 60 * i, 100, 100.2, 99.8, 100) for i in range(5)]
+    rows.append((start + 600, 100, 100.1, 97, 97.5))  # down through the target 98
+    b = make_bars(rows)
+    f = simulate_fill(b, 0, 0, 1, 100.0, 1.0, float("nan"), [], float("nan"), EntrySpec(),
+                      ExitSpec(max_hold_h=24), c, 1.0, -1, 101.0, 98.0)  # fmt: skip
+    assert not isinstance(f, str)
+    entry = 100 * (1 - 0.0004)  # sells at the bid: half-spread + slippage below the open
+    assert f.direction == -1 and f.entry_px == pytest.approx(entry)
+    assert f.risk_px == pytest.approx(101.0 - entry)  # stop above
+    assert f.reason == "target" and f.exit_t == start + 600
+    crossed = f.exit_t // 28_800 - f.entry_t // 28_800
+    assert crossed == 1  # the 8h boundary at T0
+    gross = entry - 98.0 - entry * 0.00055 - 98.0 * 0.0002
+    assert f.funding_px == pytest.approx(-0.0001 * entry)  # a short RECEIVES funding
+    assert f.net_px == pytest.approx(gross + 0.0001 * entry)
+
+
+def test_short_stop_above_and_conservative_order() -> None:
+    rows = [
+        (T0, 100, 100, 100, 100),
+        (T0 + 60, 100, 100, 100, 100),
+        (T0 + 120, 100, 101.5, 97, 100),
+    ]  # both the stop 101 and the target 98 inside
+    b = make_bars(rows)
+    f = simulate_fill(b, 0, 0, 1, 100.0, 1.0, float("nan"), [], float("nan"), EntrySpec(),
+                      ExitSpec(), FREE, 1.0, -1, 101.0, 98.0)  # fmt: skip
+    assert not isinstance(f, str) and f.reason == "stop" and f.net_px == pytest.approx(-1.0)
+    gap = make_bars(
+        [
+            (T0, 100, 100, 100, 100),
+            (T0 + 60, 100, 100, 100, 100),
+            (T0 + 120, 103, 103.5, 102.5, 103),
+        ]
+    )
+    g = simulate_fill(gap, 0, 0, 1, 100.0, 1.0, float("nan"), [], float("nan"), EntrySpec(),
+                      ExitSpec(), FREE, 1.0, -1, 101.0, 98.0)  # fmt: skip
+    assert not isinstance(g, str) and g.reason == "gap stop" and g.net_px == pytest.approx(-3.0)
+    lim = simulate_fill(b, 0, 0, 1, 100.0, 1.0, float("nan"), [], float("nan"),
+                        EntrySpec("limit", 1.0, 2), ExitSpec(), FREE, 1.0, -1, 103.0, 98.0)  # fmt: skip
+    assert not isinstance(lim, str) and lim.entry_px == 101.0  # sell limit 101, high 101.5 > it
