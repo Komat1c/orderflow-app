@@ -195,6 +195,32 @@ def validate_candles_no_interpolation(
     return clean, after_gap, dropped
 
 
+def apply_clv_delta_proxy(rows: Sequence[Sequence[Any]]) -> list[list[Any]]:
+    """Estimate buy/sell volume via Close-Location Value on 50/50 Bybit klines.
+
+    Bybit /v5/market/kline does not report taker-buy volume, so cached Bybit bars
+    store a 50/50 split (zero delta). Replacing flat 50/50 rows with CLV
+    ``(close - low) / (high - low)`` restores causal volume-delta signal for
+    absorption, exhaustion, and CVD divergence without touching asymmetric Binance rows.
+    """
+    out: list[list[Any]] = []
+    for r in rows:
+        row = list(r)
+        if len(row) >= 10:
+            try:
+                h, l, c, v = float(row[2]), float(row[3]), float(row[4]), float(row[5])
+                tb = float(row[9])
+                if v > 0 and abs(tb - (v * 0.5)) <= max(1e-6, v * 1e-4):
+                    clv = ((c - l) / (h - l)) if h > l else 0.5
+                    clv = max(0.05, min(0.95, clv))
+                    buy_v = f"{v * clv:.8f}".rstrip("0").rstrip(".") or "0"
+                    row[9] = buy_v
+            except (ValueError, TypeError):
+                pass
+        out.append(row)
+    return out
+
+
 def replay_symbol_causal(
     settings: Settings,
     instrument: Instrument,
@@ -696,9 +722,11 @@ def run_multi_strategy_no_cheat(
         name: {m: [] for m in mults} for name in strat_list
     }
     causality_audit: dict[str, Any] = {"passed": True, "checked_signals": 0}
-    audited = False
+    audited_with_signals = False
     dropped_total = 0
     markets_with_data = 0
+    markets_skipped_incomplete = 0
+    min_candles_needed = int(days * 1440 * 0.70)
     total_syms = max(1, len(symbols))
 
     for idx, sym in enumerate(symbols):
@@ -724,16 +752,15 @@ def run_multi_strategy_no_cheat(
                 raw_rows = cache.get_binance_rows(venue.value, sym, start, end)
             clean_rows, gap_set, dropped = validate_candles_no_interpolation(raw_rows)
             dropped_total += dropped
-            t_list = list(klines_to_trades(clean_rows, inst))
+            if len(clean_rows) < min_candles_needed:
+                markets_skipped_incomplete += 1
+                continue
+            clv_rows = apply_clv_delta_proxy(clean_rows)
+            t_list = list(klines_to_trades(clv_rows, inst))
 
         if not t_list:
             continue
         markets_with_data += 1
-
-        if not audited:
-            causality_audit = verify_causality_mutation(base_settings, inst, t_list, eval_from)
-            causality_audit["symbol"] = sym
-            audited = True
 
         sym_res = replay_symbol_multi_strategy(
             strat_settings,
@@ -746,6 +773,20 @@ def run_multi_strategy_no_cheat(
         for name in strat_list:
             for m in mults:
                 pooled_cands[name][m].extend(sym_res[name][m])
+
+        # Run causality mutation audit on the first symbol+strategy that actually produced signals
+        if not audited_with_signals:
+            audit_strat = next((n for n in strat_list if sym_res[n][1.0]), None)
+            if audit_strat is not None:
+                causality_audit = verify_causality_mutation(
+                    strat_settings[audit_strat], inst, t_list, eval_from
+                )
+                causality_audit["symbol"] = sym
+                causality_audit["strategy"] = audit_strat
+                audited_with_signals = True
+            elif causality_audit.get("symbol") is None:
+                causality_audit = verify_causality_mutation(base_settings, inst, t_list, eval_from)
+                causality_audit["symbol"] = sym
 
     if on_progress:
         on_progress(total_syms, total_syms, "portfolio", "Running purged walk-forward & Monte Carlo…")
@@ -821,6 +862,7 @@ def run_multi_strategy_no_cheat(
         "symbols": symbols,
         "markets_requested": len(symbols),
         "markets_with_data": markets_with_data,
+        "markets_skipped_incomplete": markets_skipped_incomplete,
         "days": days,
         "causality_audit": causality_audit,
         "dropped_corrupt_candles": dropped_total,

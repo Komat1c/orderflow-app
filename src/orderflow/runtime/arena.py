@@ -62,9 +62,20 @@ def _deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def resolve_profiles_dir(config_dir: Path) -> Path:
+    """Locate profiles/ whether config_dir is project_root (Android/Desktop) or config/."""
+    direct = config_dir / "profiles"
+    if direct.is_dir():
+        return direct
+    nested = config_dir / "config" / "profiles"
+    if nested.is_dir():
+        return nested
+    return direct
+
+
 def discover_strategies(config_dir: Path) -> list[str]:
     """Return ``standard`` plus every valid ``.yaml`` strategy profile in ``config/profiles``."""
-    profiles_dir = config_dir / "profiles"
+    profiles_dir = resolve_profiles_dir(config_dir)
     found: list[str] = []
     if profiles_dir.is_dir():
         for p in sorted(profiles_dir.glob("*.yaml")):
@@ -103,7 +114,9 @@ def build_profile_settings(
     """Layer a strategy profile over base settings cleanly using config validation."""
     raw = _settings_to_dict(base_settings)
     if strategy_name != STANDARD_STRATEGY:
-        profile_file = config_dir / "profiles" / f"{strategy_name}.yaml"
+        profile_file = resolve_profiles_dir(config_dir) / f"{strategy_name}.yaml"
+        if not profile_file.is_file():
+            log.warning("strategy profile %s not found at %s", strategy_name, profile_file)
         if profile_file.is_file():
             overlay = yaml.safe_load(profile_file.read_text(encoding="utf-8")) or {}
             if isinstance(overlay, dict):

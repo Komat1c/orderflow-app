@@ -394,7 +394,8 @@ function renderBacktestReport(d) {
   if (!d) return;
   const ok = d.causality_audit && d.causality_audit.passed;
   const mCount = `${d.markets_with_data ?? d.symbols.length}/${d.markets_requested ?? d.symbols.length}`;
-  $("btAudit").innerHTML = `Markets: <b>${esc(mCount)}</b> (${d.days}d) · Causality: <span class="${ok ? "pos" : "neg"}">${ok ? "PASS" : "FAIL"}</span> (${d.causality_audit.checked_signals} sigs) · Corrupt dropped: ${d.dropped_corrupt_candles}`;
+  const skippedNote = d.markets_skipped_incomplete ? ` (${d.markets_skipped_incomplete} partial skipped)` : "";
+  $("btAudit").innerHTML = `Markets: <b>${esc(mCount)}</b>${skippedNote} · ${d.days}d · Causality: <span class="${ok ? "pos" : "neg"}">${ok ? "PASS" : "FAIL"}</span> (${d.causality_audit.checked_signals} sigs) · Corrupt dropped: ${d.dropped_corrupt_candles}`;
   const strats = d.strategies || [];
   $("btBody").innerHTML = strats.map((r) => `
     <tr>
