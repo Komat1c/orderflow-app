@@ -1,0 +1,20 @@
+# "Wait for the turn": fixed in advance on 2026-12-16, before testing on 2024.
+#
+# Why: in the 2025 test 53 of 78 trades hit the full stop, half of them within about 3 hours:
+# the bot buys while price is still falling. Here a setup is taken only after a 15-minute bar
+# has CLOSED above the high of the 15-minute bar that made today's low (and no new low since).
+# The stop stays below today's low, so entries are later and R:R lower.
+# Other rules as the standard strategy; the score is not used to choose trades (it did not
+# predict outcomes). Paper, demo and testnet only (runtime.live_eligible: false).
+#
+# Nothing here may be changed after looking at the 2024 result.
+runtime:
+  live_eligible: false
+scoring:
+  confirm_turn: true
+  confirm_interval: 15m
+  min_score: 0.3        # the study floor: in practice no score filter
+  min_rr: 1.0
+backtest:
+  grid_min_score: [0.3] # one pair = no tuning; the whole period is out-of-sample
+  grid_min_rr: [1.0]

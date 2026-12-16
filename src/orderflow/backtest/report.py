@@ -187,6 +187,12 @@ def warnings(
     return out
 
 
+def data_label(source: str) -> str:
+    if source == "bybit":
+        return "Bybit USDT perpetual public trades (public.bybit.com, the bot's exchange)"
+    return "Binance USD-M futures `aggTrades` (data.binance.vision)"
+
+
 def write_report(
     out_dir: Path,
     settings: Settings,
@@ -201,6 +207,8 @@ def write_report(
     per_symbol: dict[str, int],
     profile: str | None = None,
     coverage: dict[str, dict[str, int]] | None = None,
+    source: str = "binance",
+    unfilled: tuple[int, int] = (0, 0),
 ) -> Verdict:
     out_dir.mkdir(parents=True, exist_ok=True)
     bt, sc, p = settings.backtest, settings.scoring, settings.execution.paper
@@ -295,6 +303,17 @@ def write_report(
         "## Warnings",
         "",
         *[f"- {w}" for w in warnings(wf, cfg_stats, cands, demo, coverage)],
+        *(
+            [
+                f"- Limit entries: {unfilled[0]} of {unfilled[1]} setups were never filled "
+                f"within {settings.execution.entry_timeout_s:g} s (the price did not trade "
+                f"{p.limit_fill_through_ticks} tick(s) through the bid). Missed setups are not "
+                "trades and are left out; the ones that did fill include the ones that kept "
+                "falling."
+            ]
+            if unfilled[1] and sc.entry.value != "market"
+            else []
+        ),
         "",
         "## Breakdown by setup type (configured thresholds)",
         "",
@@ -306,12 +325,20 @@ def write_report(
     lines += [
         "## Method",
         "",
-        "- Data: Binance USD-M futures `aggTrades` (aggressor side included), prints merged per "
+        f"- Data: {data_label(source)} (aggressor side included), prints merged per "
         f"{bt.compression_ms} ms, price and side (volume at price, delta and highs/lows exact).",
         "- Each 5-minute bar close runs the live code (scanner, auction context, volume nodes, "
         "footprint, absorption, exhaustion, scoring). Setups passing the hard vetoes with score "
-        f"≥ {bt.study_min_score} and R:R ≥ {bt.study_min_rr} were simulated tick by tick: entry at "
-        f"the next print + {p.slippage_ticks} ticks, taker fee {p.taker_fee_rate:.3%}; stop at the "
+        f"≥ {bt.study_min_score} and R:R ≥ {bt.study_min_rr} were simulated tick by tick: "
+        + (
+            f"entry as a resting limit bid {sc.limit_offset_ticks} tick(s) under the last trade, "
+            f"filled only when traded {p.limit_fill_through_ticks} tick(s) through within "
+            f"{settings.execution.entry_timeout_s:g} s, maker fee {p.maker_fee_rate:.3%}; "
+            if sc.entry.value != "market"
+            else f"entry at the next print + {p.slippage_ticks} ticks, taker fee "
+            f"{p.taker_fee_rate:.3%}; "
+        )
+        + "stop at the "
         f"first print at or below it − {p.slippage_ticks} ticks; targets only when traded "
         f"{p.limit_fill_through_ticks} tick(s) through, maker fee {p.maker_fee_rate:.3%}; stop to "
         "breakeven after target 1.",
@@ -332,6 +359,7 @@ def write_report(
         json.dumps(
             {
                 "symbols": list(symbols),
+                "source": source,
                 "first": str(first),
                 "last": str(last),
                 "verdict": v.label,
@@ -421,7 +449,7 @@ CORRECTION_MIN_SAMPLES = 20_000  # bootstrap samples for the multiple-testing in
 def write_summary(
     out_dir: Path, settings: Settings, cal: SessionCalendar, symbols: Sequence[str],
     first: date, last: date, rows: Sequence[StrategyRow], account: PortfolioResult | None,
-    sizing: Any, demo: bool, account_lots_from: str = "",
+    sizing: Any, demo: bool, account_lots_from: str = "", source: str = "binance",
 ) -> str:  # fmt: skip
     """Ranking of every strategy scored on the same replay, with a multiple-testing check,
     and the whole account as the bot would trade it. Returns a one-line summary."""
@@ -524,18 +552,28 @@ def write_summary(
     lines += [
         "## Still different from live",
         "",
-        "- The replay uses Binance trades; the bot watches Bybit (prices track closely, the "
-        "individual trades differ).",
+        *(
+            [
+                "- The replay uses Binance trades; the bot watches Bybit (prices track closely, "
+                "the individual trades differ). Run with source `bybit` to use Bybit's own."
+            ]
+            if source != "bybit"
+            else [
+                "- Bybit's own trades are replayed; the bot's live data can still miss or "
+                "delay a few (reconnects, restarts)."
+            ]
+        ),
         "- Order-book icebergs and options gamma are only available from the days the app "
         "has recorded them.",
-        "- Not simulated: news pauses, the Asia-session skip and maker (limit) entries of "
-        "Mle2 Maker, the warm-up after restarts, manual approvals.",
+        "- Not simulated: news pauses, the Asia-session skip of Mle2 Maker, the warm-up after "
+        "restarts, manual approvals. Limit entries assume a fill once the price trades "
+        "through the bid (the queue position is unknown).",
         *(["- **Synthetic data**: this run only checks the pipeline."] if demo else []),
         "",
     ]
     (out_dir / "README.md").write_text("\n".join(lines), encoding="utf-8")
     (out_dir / "summary.json").write_text(json.dumps({
-        "symbols": list(symbols), "first": str(first), "last": str(last),
+        "symbols": list(symbols), "first": str(first), "last": str(last), "source": source,
         "strategies": [{"name": r.name, "verdict": r.verdict.label, "oos_trades": k,
                         "expectancy_r": exp if k else None, "ci95": ci, "ci_corrected": adj,
                         "edge_after_correction": p} for (exp, r, k, ci, adj, p) in ranked],

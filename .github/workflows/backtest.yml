@@ -1,15 +1,17 @@
 name: Backtest
-run-name: "Backtest ${{ inputs.symbols }} · ${{ inputs.profile || 'standard' }} · ${{ inputs.start || format('{0} days', inputs.days) }}${{ inputs.end && format(' to {0}', inputs.end) || '' }}"
+run-name: "${{ inputs.reconcile && 'Demo check' || 'Backtest' }} ${{ inputs.symbols }} · ${{ inputs.profile || 'standard' }} · ${{ inputs.start || format('{0} days', inputs.days) }}${{ inputs.end && format(' to {0}', inputs.end) || '' }}${{ inputs.source == 'bybit' && ' · Bybit data' || '' }}"
 
-# Run from the GitHub app or website: Actions -> Backtest -> Run workflow.
-# Downloads Binance USD-M aggTrades (data.binance.vision), replays them through the same
-# analysis code as the bot, and commits the report to reports/ (readable on the phone).
+# Run from the app or GitHub: Actions -> Backtest -> Run workflow.
+# Downloads real trades (Binance aggTrades or Bybit's own trade files), replays them through
+# the same analysis code as the bot, and commits the report to reports/ (readable on the
+# phone). Long periods are split into chunks replayed on several machines at once
+# (plan -> replay -> report), so a run stays well inside GitHub's 6-hour job limit.
 
 on:
   workflow_dispatch:
     inputs:
       symbols:
-        description: "Binance USD-M symbols, comma separated"
+        description: "Symbols, comma separated"
         default: "BTCUSDT,ETHUSDT,SOLUSDT"
       days:
         description: "Days to evaluate, ending yesterday (ignored if start is set)"
@@ -26,80 +28,124 @@ on:
       account:
         description: "Optional, for the account simulation: equity,min_usd,max_usd[,lot_cap_usd]"
         default: ""
+      source:
+        description: "Trade data: binance or bybit (the bot's exchange)"
+        default: "binance"
+      reconcile:
+        description: "Set by the app: its demo trades (reconcile/<file>.json on the diagnostics branch)"
+        default: ""
 
 permissions:
   contents: write   # commit the report
 
-concurrency:
-  group: backtest
-  cancel-in-progress: false
+env:
+  SYMBOLS: ${{ inputs.symbols }}
+  DAYS: ${{ inputs.days }}
+  START: ${{ inputs.start }}
+  END: ${{ inputs.end }}
+  PROFILE: ${{ inputs.profile }}
+  ACCOUNT: ${{ inputs.account }}
+  SOURCE: ${{ inputs.source }}
+  RECONCILE: ${{ inputs.reconcile }}
 
 jobs:
-  backtest:
+  plan:
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 15
+    outputs:
+      groups: ${{ steps.plan.outputs.groups }}
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-
       - name: Install
+        run: pip install -e .
+      - name: Plan chunks
+        id: plan
         run: |
-          python -m pip install --upgrade pip
-          pip install -e .
+          source .github/scripts/backtest-args.sh
+          groups=$(python -m orderflow.backtest "${args[@]}" --print-chunks 2 | tail -1)
+          echo "chunks: $groups"
+          echo "groups=$groups" >> "$GITHUB_OUTPUT"
+
+  replay:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: true
+      matrix:
+        chunks: ${{ fromJSON(needs.plan.outputs.groups) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install
+        run: pip install -e .
 
       # Merged daily prints are small; keep them between runs so reruns skip the download.
       - uses: actions/cache@v4
         with:
-          path: data/aggTrades/compact
-          key: aggtrades-compact-${{ github.run_id }}
-          restore-keys: aggtrades-compact-
+          path: |
+            data/aggTrades/compact
+            data/bybit/compact
+          key: compact-${{ inputs.source || 'binance' }}-${{ github.run_id }}-${{ strategy.job-index }}
+          restore-keys: compact-${{ inputs.source || 'binance' }}-
 
-      # Order-book icebergs and options GEX recorded by the app (see runtime/recorder.py).
-      - name: Fetch app recordings
-        run: |
-          if git ls-remote --exit-code --heads origin recordings >/dev/null 2>&1; then
-            git fetch --depth 1 origin recordings
-            mkdir -p data
-            git archive FETCH_HEAD recordings | tar -x -C data/ || true
-            echo "recordings: $(find data/recordings -type f 2>/dev/null | wc -l) files"
-          else
-            echo "no recordings branch yet"
-          fi
+      - name: Fetch app recordings and demo trades
+        run: bash .github/scripts/fetch-app-data.sh
 
-      - name: Run backtest
+      - name: Replay
         env:
-          SYMBOLS: ${{ inputs.symbols }}
-          DAYS: ${{ inputs.days }}
-          START: ${{ inputs.start }}
-          END: ${{ inputs.end }}
-          PROFILE: ${{ inputs.profile }}
-          ACCOUNT: ${{ inputs.account }}
+          CHUNKS: ${{ matrix.chunks }}
         run: |
-          set -euo pipefail
-          args=(--symbols "$SYMBOLS" --days "$DAYS" --download --jobs 4)
-          [ -n "$START" ] && args+=(--start "$START")
-          [ -n "$END" ] && args+=(--end "$END")
-          tag="$PROFILE"
-          if [[ "$PROFILE" == "all" || "$PROFILE" == *,* ]]; then
-            [[ "$PROFILE" =~ ^[a-z0-9_,]+$ ]] || { echo "bad strategy list: $PROFILE"; exit 1; }
-            args+=(--strategies "$PROFILE")   # one replay, every listed strategy
-            [[ "$PROFILE" == *,* ]] && tag="multi"
-          elif [ -n "$PROFILE" ]; then
-            [[ "$PROFILE" =~ ^[a-z0-9_]+$ ]] || { echo "bad profile name: $PROFILE"; exit 1; }
-            f="config/profiles/$PROFILE.yaml"
-            [ -f "$f" ] || f="config/research/$PROFILE.yaml"   # research-only (e.g. short_highs)
-            [ -f "$f" ] || { echo "no profile $PROFILE"; exit 1; }
-            args+=(--overrides "$f")
-          fi
-          if [ -n "$ACCOUNT" ]; then
-            [[ "$ACCOUNT" =~ ^[0-9.,]+$ ]] || { echo "bad account: $ACCOUNT"; exit 1; }
-            args+=(--account "$ACCOUNT")
-          fi
-          out="reports/$(date -u +%Y%m%d-%H%M)-$(echo "$SYMBOLS" | tr ',' '-')${tag:+-$tag}"
-          python -m orderflow.backtest "${args[@]}" --out "$out" 2>&1 | tee backtest.log | grep -v " INFO " || true
+          source .github/scripts/backtest-args.sh
+          python -m orderflow.backtest "${args[@]}" --chunks "$CHUNKS" --parts-out parts --jobs 2 \
+            2>&1 | tee backtest.log | grep -v " INFO " || true
+          ls parts/*.pkl
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: parts-${{ strategy.job-index }}
+          path: parts/
+          retention-days: 3
+
+      - if: failure()
+        run: tail -n 80 backtest.log > log-tail.txt 2>/dev/null || echo "no log" > log-tail.txt
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: log-replay-${{ strategy.job-index }}
+          path: log-tail.txt
+          retention-days: 3
+
+  report:
+    needs: replay
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install
+        run: pip install -e .
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: parts-*
+          path: parts
+          merge-multiple: true
+      - name: Fetch app recordings and demo trades
+        run: bash .github/scripts/fetch-app-data.sh
+
+      - name: Build report
+        run: |
+          source .github/scripts/backtest-args.sh
+          out="reports/$(date -u +%Y%m%d-%H%M)-$(echo "$SYMBOLS" | tr ',' '-' | cut -c1-120)${TAG:+-$TAG}"
+          python -m orderflow.backtest "${args[@]}" --from-parts parts --out "$out" \
+            2>&1 | tee backtest.log | grep -v " INFO " || true
           test -f "$out/README.md"
           echo "OUT=$out" >> "$GITHUB_ENV"
 
@@ -110,20 +156,56 @@ jobs:
           cp "$OUT/README.md" reports/LATEST.md
           d="$(basename "$OUT")"
           sed -i -e "s#](equity.svg)#](${d}/equity.svg)#" -e "s#](account.svg)#](${d}/account.svg)#" \
-                 -e "s#](\([a-z0-9_]*\)/README.md)#](${d}/\1/README.md)#g" reports/LATEST.md
+                 -e "s#](\([a-z0-9_]*\)/README.md)#](${d}/\1/README.md)#g" \
+                 -e "s#](reconcile.md)#](${d}/reconcile.md)#g" reports/LATEST.md
           git add reports
           git commit -m "Backtest report $(basename "$OUT") [skip ci]"
           pushed=false
-          for i in 1 2 3; do
+          for i in 1 2 3 4 5; do
             if git pull --rebase && git push; then pushed=true; break; fi
-            sleep 5
+            sleep $((i * 5))
           done
           $pushed
 
+      - if: failure()
+        run: tail -n 80 backtest.log > log-tail.txt 2>/dev/null || echo "no log" > log-tail.txt
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: failure()
         with:
-          name: backtest-${{ github.run_number }}
-          path: |
-            reports/
-            backtest.log
+          name: log-report
+          path: log-tail.txt
+          retention-days: 3
+
+  # When anything fails, commit the last log lines so the reason is readable from the app
+  # (reports/_failed/<run>.md) without opening GitHub.
+  failure-note:
+    needs: [plan, replay, report]
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: log-*
+          path: logs
+      - name: Commit failure note
+        run: |
+          mkdir -p reports/_failed
+          f="reports/_failed/run-${{ github.run_number }}.md"
+          {
+            echo "# Backtest run ${{ github.run_number }} failed"
+            echo
+            echo "Inputs: symbols \`$SYMBOLS\`, profile \`$PROFILE\`, start \`$START\`, end \`$END\`, days \`$DAYS\`, source \`$SOURCE\`."
+            echo
+            for t in logs/*/log-tail.txt; do
+              [ -f "$t" ] || continue
+              echo "## $(basename "$(dirname "$t")")"; echo; echo '```'; cat "$t"; echo '```'; echo
+            done
+          } > "$f"
+          git config user.name "Orderflow Backtest"
+          git config user.email "orderflow-builder@users.noreply.github.com"
+          git add "$f"
+          git commit -m "Backtest run ${{ github.run_number }} failed [skip ci]"
+          for i in 1 2 3; do git pull --rebase && git push && break; sleep 5; done

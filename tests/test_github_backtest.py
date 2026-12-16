@@ -125,3 +125,61 @@ async def test_all_strategies_account_and_sub_reports(gh: Any) -> None:
     for bad in ["../x", "a/../../b", "run/sub/deeper"]:
         with pytest.raises(GitHubError, match="Bad report name"):
             await g.report(bad)
+
+
+async def test_source_and_demo_check_dispatch(gh: Any) -> None:
+    g, fake = gh
+    await g.start(["BTCUSDT"], 30, None, None, "standard", PROFILES, source="bybit")
+    assert json.loads(fake.calls[-1].content)["inputs"]["source"] == "bybit"
+    with pytest.raises(GitHubError, match="Data source"):
+        await g.start(["BTCUSDT"], 30, None, None, "standard", PROFILES, source="ftx")
+
+    from datetime import date
+
+    from orderflow.runtime.github_backtest import GitHubUploads
+
+    up = GitHubUploads(g.cfg, g._client)
+    await up.start_demo_check("reconcile/demo-1.json", ["SOLUSDT", "BTCUSDT"],
+                              date(2026, 12, 9), date(2026, 12, 15), ["deep_sweep", "standard"],
+                              "91.41,5,10,100")  # fmt: skip
+    inputs = json.loads(fake.calls[-1].content)["inputs"]
+    assert inputs == {"symbols": "SOLUSDT,BTCUSDT", "start": "2026-12-09", "end": "2026-12-15",
+                      "profile": "deep_sweep,standard", "source": "bybit",
+                      "reconcile": "reconcile/demo-1.json", "account": "91.41,5,10,100"}  # fmt: skip
+    with pytest.raises(GitHubError, match="Bad demo-trades path"):
+        await up.start_demo_check("../x.json", ["BTCUSDT"], date(2026, 1, 1), date(2026, 1, 2),
+                                  ["standard"], None)  # fmt: skip
+
+
+async def test_demo_check_sends_complete_days_only(tmp_path: Any) -> None:
+    from datetime import UTC, datetime, timedelta
+    from decimal import Decimal
+
+    from orderflow.core.models import Side
+    from orderflow.execution.models import ManagedTrade, PlannedTarget
+    from orderflow.runtime import demo_check
+
+    from .test_runtime import make_runtime
+
+    rt = await make_runtime(tmp_path)
+    assert rt.engine is not None
+    now = datetime(2026, 12, 16, 8, tzinfo=UTC)
+
+    def trade(tid: str, created: datetime, closed: datetime | None) -> ManagedTrade:
+        t = ManagedTrade(tid, "BTCUSDT", Side.BUY, created, Decimal("0.01"), Decimal(100000),
+                         Decimal(99000), [PlannedTarget(Decimal(101000), 1.0, "POC")],
+                         Decimal(1010), 0.7, strategy="deep_sweep")  # fmt: skip
+        t.filled_qty, t.avg_entry, t.closed_ts = Decimal("0.01"), Decimal(100005), closed
+        return t
+
+    for t in (
+        trade("old", now - timedelta(days=3), now - timedelta(days=3, hours=-1)),
+        trade("open", now - timedelta(days=2), None),  # not closed: skipped
+        trade("today", now - timedelta(hours=1), now),  # today: checked tomorrow
+    ):
+        rt.engine.store.save_trade(t)
+    p = demo_check.build_payload(rt, 7, now)
+    assert [t["trade_id"] for t in p["trades"]] == ["old"]
+    assert p["version"] == 1 and p["last"] == "2026-12-15" and p["first"] == "2026-12-09"
+    assert p["instruments"]["BTCUSDT"]["tick_size"] == "0.1"
+    assert demo_check.pick(p, 6) == (["BTCUSDT"], ["deep_sweep"])

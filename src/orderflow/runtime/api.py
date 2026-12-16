@@ -17,6 +17,7 @@ Endpoints
   GET  /api/gh                real-data backtests on GitHub: runs and reports
   GET  /api/gh/report?name=   one report (Markdown + equity curve)
   POST /api/gh/run            start a real-data backtest on GitHub
+  POST /api/gh/democheck      send the bot's closed trades for a demo-vs-backtest check
   GET  /api/recording         icebergs/GEX recorded for backtests; POST .../upload uploads now
   GET  /api/diagnostics       recent warnings/errors and the diagnostics exports
   POST /api/diagnostics/export   build a diagnostics zip (secrets removed)
@@ -540,7 +541,16 @@ class Api:
             return await gh_call(lambda: gh_client(rt).start(
                 gh_syms, gh_days, payload.get("start") or None, payload.get("end") or None,
                 str(payload.get("profile") or "standard"), gh_profiles(rt), gh_account(rt),
+                str(payload.get("source") or "") or None,
             ))  # fmt: skip
+        if parts == ["gh", "democheck"]:
+            from orderflow.runtime import demo_check
+
+            try:
+                check_days = int(payload.get("days") or 7)
+            except (TypeError, ValueError):
+                return bad("days must be an integer")
+            return await gh_call(lambda: demo_check.start(rt, check_days, gh_account(rt)))
         if parts == ["arena", "toggle"]:
             from orderflow.runtime.arena_api import toggle_arena_strategy
             return ok(

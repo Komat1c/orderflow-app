@@ -1,9 +1,15 @@
 """Historical tick data for backtests.
 
-Source: Binance USD-M futures daily ``aggTrades`` archives (free), e.g.
-``https://data.binance.vision/data/futures/um/daily/aggTrades/BTCUSDT/BTCUSDT-aggTrades-2026-11-01.zip``.
-Each row: agg_trade_id, price, quantity, first_trade_id, last_trade_id, transact_time (ms),
-is_buyer_maker. Every row carries the aggressor side, which the footprint needs.
+Two free sources, both with the aggressor (taker) side the footprint needs:
+
+* ``binance``: Binance USD-M futures daily ``aggTrades`` archives, e.g.
+  ``https://data.binance.vision/data/futures/um/daily/aggTrades/BTCUSDT/BTCUSDT-aggTrades-2026-11-01.zip``.
+  Each row: agg_trade_id, price, quantity, first_trade_id, last_trade_id, transact_time (ms),
+  is_buyer_maker.
+* ``bybit``: Bybit USDT perpetual daily trade files (the exchange the bot trades on), e.g.
+  ``https://public.bybit.com/trading/BTCUSDT/BTCUSDT2026-11-01.csv.gz``. A header row names
+  the columns (timestamp in seconds, symbol, side = taker side Buy/Sell, size, price, ...);
+  rows are not guaranteed to be in time order, so each day is sorted.
 
 Speed: a busy symbol has millions of rows per day. :func:`load_trades` optionally merges
 prints with the same price and aggressor side inside a ``compression_ms`` window (one
@@ -35,7 +41,14 @@ from orderflow.modules.gex import GammaRegime, GexResult, StrikeGex
 log = logging.getLogger(__name__)
 
 
-def day_file(data_dir: Path, symbol: str, d: date) -> Path:
+BINANCE = "binance"
+BYBIT = "bybit"
+SOURCES = (BINANCE, BYBIT)
+
+
+def day_file(data_dir: Path, symbol: str, d: date, source: str = BINANCE) -> Path:
+    if source == BYBIT:
+        return data_dir / symbol / f"{symbol}{d.isoformat()}.csv.gz"
     return data_dir / symbol / f"{symbol}-aggTrades-{d.isoformat()}.zip"
 
 
@@ -48,7 +61,7 @@ def compact_file(data_dir: Path, symbol: str, d: date, compression_ms: int) -> P
 
 
 def fetch_day(client: httpx.Client, base_url: str, path: Path, symbol: str) -> bool:
-    """Stream one daily archive to disk. False when Binance has not published it (404)."""
+    """Stream one daily archive to disk. False when the exchange has not published it (404)."""
     url = f"{base_url}/{symbol}/{path.name}"
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".part")
@@ -75,6 +88,7 @@ def stream_trades(
     download: bool,
     keep_raw: bool = False,
     timeout_s: float = 300.0,
+    source: str = BINANCE,
 ) -> Iterator[Trade]:
     """Trades for ``first..last`` one day at a time, using little disk.
 
@@ -89,15 +103,16 @@ def stream_trades(
         for d in days(first, last):
             cache = compact_file(data_dir, sym, d, compression_ms)
             if not cache.exists():
-                raw = day_file(data_dir, sym, d)
+                raw = day_file(data_dir, sym, d, source)
                 if not raw.exists() and not (client and fetch_day(client, base_url, raw, sym)):
                     log.warning("%s %s: no data, day skipped", sym, d)
                     continue
                 cache.parent.mkdir(parents=True, exist_ok=True)
                 tmp = cache.with_suffix(".part")
+                loader = load_bybit_trades if source == BYBIT else load_trades
                 with gzip.open(tmp, "wt", encoding="utf-8", newline="") as fh:
                     w = csv.writer(fh)
-                    for t in load_trades([raw], instrument, compression_ms):
+                    for t in loader([raw], instrument, compression_ms):
                         w.writerow(
                             [round(t.ts.timestamp() * 1000), t.price, t.size, t.aggressor.value]
                         )
@@ -178,6 +193,73 @@ def _flush(
                 Side.SELL if maker else Side.BUY,
                 str(seq + i),
             )
+
+
+# Bybit public trade files: columns are found by name (older files may lack some columns).
+_BYBIT_DEFAULT_COLS = ("timestamp", "symbol", "side", "size", "price")
+
+
+def _bybit_rows(path: Path) -> Iterator[tuple[int, str, float, bool]]:
+    """(time ms, price text, size, seller is the aggressor) in file order."""
+    with gzip.open(path, "rt", encoding="utf-8", newline="") as fh:
+        reader = csv.reader(fh)
+        first = next(reader, None)
+        if first is None:
+            return
+        header = [c.strip().lower() for c in first]
+        has_header = not first[0][:1].isdigit()
+        cols = header if has_header else list(_BYBIT_DEFAULT_COLS)
+        try:
+            i_ts, i_side = cols.index("timestamp"), cols.index("side")
+            i_size, i_price = cols.index("size"), cols.index("price")
+        except ValueError as exc:
+            raise ValueError(f"{path.name}: unexpected Bybit columns {first}") from exc
+        rows = reader if has_header else _chain_row(first, reader)
+        for row in rows:
+            if len(row) <= max(i_ts, i_side, i_size, i_price):
+                continue
+            ts = float(row[i_ts])
+            ms = int(ts) if ts > 1e11 else round(ts * 1000)  # seconds (usual) or ms
+            yield ms, row[i_price].strip(), float(row[i_size]), row[i_side].strip()[:1] in "Ss"
+
+
+def _chain_row(first: list[str], rest: Iterator[list[str]]) -> Iterator[list[str]]:
+    yield first
+    yield from rest
+
+
+def load_bybit_trades(
+    files: Iterable[Path], instrument: Instrument, compression_ms: int
+) -> Iterator[Trade]:
+    """Bybit daily trade files in time order, optionally merged per window/price/side
+    (the same merge as :func:`load_trades`; a whole day is read before sorting)."""
+    key = instrument.key
+    seq = 0
+    for path in files:
+        if compression_ms <= 0:
+            rows = sorted(_bybit_rows(path), key=lambda r: r[0])
+            for ms, price, size, sell in rows:
+                seq += 1
+                yield Trade(key, ms_to_utc(ms), Decimal(price), Decimal(repr(size)),
+                            Side.SELL if sell else Side.BUY, str(seq))  # fmt: skip
+            continue
+        bucket: dict[tuple[int, str, bool], list[float | int]] = {}
+        for ms, price, size, sell in _bybit_rows(path):
+            k = (ms // compression_ms, price, sell)
+            acc = bucket.get(k)
+            if acc is None:
+                bucket[k] = [ms, size]
+            else:
+                acc[0] = min(int(acc[0]), ms)
+                acc[1] += size
+        for (_, price, sell), (first_ms, qty) in sorted(
+            bucket.items(), key=lambda kv: (kv[0][0], kv[1][0])
+        ):
+            size_d = Decimal(repr(round(float(qty), 8)))
+            if size_d > 0:
+                seq += 1
+                yield Trade(key, ms_to_utc(int(first_ms)), Decimal(price), size_d,
+                            Side.SELL if sell else Side.BUY, str(seq))  # fmt: skip
 
 
 def mirror_constant(first_price: Decimal, multiplier: float, tick: Decimal) -> Decimal:

@@ -76,14 +76,18 @@ finishes (roughly 20–90 minutes, depending on how many days and symbols), open
 
 ```bash
 python -m orderflow.backtest --symbols BTCUSDT,ETHUSDT --days 60 --download --jobs 4
+python -m orderflow.backtest --source bybit ...   # Bybit's own trades (the bot's exchange)
 python -m orderflow.backtest --demo        # synthetic, offline: checks the pipeline only
 ```
 
 How it works:
 
-1. Daily `aggTrades` archives are downloaded one day at a time from data.binance.vision.
+1. Daily trade files are downloaded one day at a time: Binance `aggTrades` from
+   data.binance.vision, or Bybit's trade files from public.bybit.com (`--source bybit`).
    Prints at the same price and aggressor side are merged per second (`backtest.compression_ms`),
-   cached as small files, and the raw archive is deleted.
+   cached as small files, and the raw archive is deleted. Long periods are replayed in chunks
+   of `backtest.chunk_days` (on GitHub, on several machines at once); each chunk starts with
+   the full history the analysis keeps, so chunking does not change any result.
 2. Every 5-minute bar runs the **same code as the live bot**: scanner, auction context,
    volume nodes, footprint, absorption, exhaustion and scoring. Every setup with score ≥
    `backtest.study_min_score` and R:R ≥ `study_min_rr` that passes the hard vetoes is
@@ -100,7 +104,13 @@ How it works:
    trade.
 
 What the backtest cannot see: order-book history (so no iceberg confirmation) and Deribit
-GEX history (the gamma component is left out and its weight redistributed). Both are used live.
+GEX history (the gamma component is left out and its weight redistributed). Both are used live;
+the app records them, and backtests of recorded days include them.
+
+**Demo vs backtest** (Backtest tab): the app sends its closed trades of the last days and
+GitHub replays the same coins, days and strategies on Bybit's trades with the app's own
+settings, then matches them trade by trade (entry price, exit, R). A systematic gap shows
+where the backtest is too optimistic.
 
 ## Why there is no pydantic
 

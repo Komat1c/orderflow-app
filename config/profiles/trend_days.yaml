@@ -1,0 +1,20 @@
+# "Deep sweep on trend days only": fixed in advance on 2026-12-16, before testing on 2024.
+#
+# Why: in the 2025 Deep Sweep test the only winning trades came when the day so far
+# classified as a trend or double-distribution trend day (16 trades, +0.43R and +1.28R);
+# every other day type lost. That was found AFTER seeing the results, so it is only a
+# hypothesis until it holds on data it was not found on.
+# Deep Sweep's rules plus the day-type filter (the app's live day-type classification at
+# the moment of the scan). Paper, demo and testnet only (runtime.live_eligible: false).
+#
+# Nothing here may be changed after looking at the 2024 result.
+runtime:
+  live_eligible: false
+scoring:
+  require_deep_sweep: true
+  require_day_types: [trend, double_distribution_trend]
+  min_score: 0.3
+  min_rr: 1.0
+backtest:
+  grid_min_score: [0.3]
+  grid_min_rr: [1.0]

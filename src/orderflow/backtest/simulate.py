@@ -6,7 +6,10 @@ bar. Every setup that passes the hard vetoes and the study floors
 (``backtest.study_min_score`` / ``study_min_rr``) becomes a **candidate**, and its bracket
 is simulated on the following ticks with the paper broker's fill rules:
 
-* entry: the next print after the signal, plus ``paper.slippage_ticks``; taker fee;
+* entry (market): the next print after the signal, plus ``paper.slippage_ticks``; taker fee;
+* entry (limit post-only, ``scoring.entry``): a resting bid at the signal's limit price,
+  filled only when a print trades ``paper.limit_fill_through_ticks`` below it within
+  ``execution.entry_timeout_s`` (else the setup is dropped as not filled); maker fee;
 * stop: triggers when a print is at or below the stop; fills at that print minus
   slippage; taker fee (checked before targets on every print: the pessimistic order);
 * targets: fill only when price trades *through* the target by
@@ -35,13 +38,18 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
-from orderflow.core.config import Settings, parse_interval
+from orderflow.core.config import EntryMode, Settings, parse_interval
 from orderflow.core.models import Instrument, Trade
 from orderflow.core.sessions import SessionCalendar
 from orderflow.modules.absorption import AbsorptionStatus, IcebergEvent
 from orderflow.modules.gex import GexResult
 from orderflow.modules.scoring import TradeSignal, score_setup
-from orderflow.pipeline.replay import HistoryBuilder, ScanResult, scan_and_analyze
+from orderflow.pipeline.replay import (
+    HistoryBuilder,
+    ScanResult,
+    history_sessions,
+    scan_and_analyze,
+)
 
 if TYPE_CHECKING:
     from orderflow.backtest.data import Recordings
@@ -71,6 +79,8 @@ class Candidate:
     _filled: list[bool] = field(default_factory=list)
     initial_stop: float = 0.0
     mirror: float = 0.0  # >0: a SHORT simulated on mirrored data; real price = mirror - price
+    limit: float | None = None  # limit entry price (None = market entry)
+    entry_deadline: datetime | None = None  # limit entry cancelled after this
 
     def __post_init__(self) -> None:
         self.initial_stop = self.stop  # ``stop`` trails (breakeven); keep the original
@@ -116,11 +126,20 @@ def step(c: Candidate, price: float, ts: datetime, fm: FillModel) -> None:
     if c.closed:
         return
     if c.entry is None:
-        c.entry = price + fm.slip
+        if c.limit is not None:
+            if c.entry_deadline is not None and ts > c.entry_deadline:
+                c.exit_ts, c.exit_reason, c._left = ts, UNFILLED, 0.0  # cancelled: no trade
+                return
+            if price > c.limit - fm.through:  # not traded through: the bid still rests
+                return
+            c.entry = c.limit
+            c.pnl_per_unit -= fm.fee_px(c.entry) * fm.maker
+        else:
+            c.entry = price + fm.slip
+            c.pnl_per_unit -= fm.fee_px(c.entry) * fm.taker
         c.entry_ts = ts
-        c.pnl_per_unit -= fm.fee_px(c.entry) * fm.taker
         c._filled = [False] * len(c.targets)
-        if c.entry <= c.stop:  # gapped through the stop: flattened at once
+        if (price if c.limit is not None else c.entry) <= c.stop:  # gapped through the stop
             _exit(c, price - fm.slip, fm.taker, c._left, ts, "entry below stop", fm)
         return
     if price <= c.stop:
@@ -139,6 +158,9 @@ def step(c: Candidate, price: float, ts: datetime, fm: FillModel) -> None:
                 return
             if fm.be_after and c.targets_hit >= fm.be_after:
                 c.stop = max(c.stop, c.entry + fm.be_offset)
+
+
+UNFILLED = "entry not filled"
 
 
 def _exit(
@@ -224,6 +246,8 @@ def simulate_strategies(
     evaluate_from: datetime,
     mirror: float = 0.0,
     recordings: Recordings | None = None,
+    evaluate_until: datetime | None = None,
+    stats: dict[str, dict[str, int]] | None = None,
 ) -> dict[str, list[Candidate]]:
     """Replay one symbol ONCE and score every strategy on the same scans.
 
@@ -234,7 +258,12 @@ def simulate_strategies(
 
     ``recordings``: icebergs and GEX recorded live by the app. Each scan sees only what had
     happened by then, as the live bot would: the latest icebergs (on days the order book was
-    recorded) and the latest GEX snapshot; scoring rejects GEX older than its staleness limit."""
+    recorded) and the latest GEX snapshot; scoring rejects GEX older than its staleness limit.
+
+    ``evaluate_until``: no new setups from then on; the replay continues only until every
+    open bracket has closed (a chunk of a longer run). ``stats``, if given, receives per
+    strategy the number of setups and of limit entries that never filled (not counted as
+    trades)."""
     if not strategies:
         return {}
     names = list(strategies)
@@ -273,6 +302,10 @@ def simulate_strategies(
                     tr.done += [c for c in tr.open_c if c.closed]
                     tr.open_c = [c for c in tr.open_c if not c.closed]
                 tr.band_lo, tr.band_hi = _band(tr.open_c, tr.fm)
+        if evaluate_until is not None and t.ts >= evaluate_until:
+            if not any(tr.open_c for tr in tracks.values()):
+                break  # chunk done: nothing left to close
+            continue
         if next_scan is None:
             next_scan = t.ts - (t.ts - _EPOCH) % interval + interval
         if t.ts < next_scan:
@@ -302,11 +335,18 @@ def simulate_strategies(
             if last is not None and c.entry is not None:
                 _exit(c, float(last.price), tr.fm.taker, c._left, last.ts, "end of data", tr.fm)
                 tr.done.append(c)
+    out: dict[str, list[Candidate]] = {}
     for name, tr in tracks.items():
+        filled = [c for c in tr.done if c.entry is not None]
+        if stats is not None:
+            stats[name] = {"setups": tr.n, "unfilled": tr.n - len(filled)}
         log.info(
-            "%s%s: %d candidates", instrument.symbol, f" [{name}]" if name else "", len(tr.done)
-        )
-    return {name: sorted(tr.done, key=lambda c: c.signal_ts) for name, tr in tracks.items()}
+            "%s%s: %d candidates%s", instrument.symbol, f" [{name}]" if name else "",
+            len(filled), f" ({tr.n - len(filled)} limit entries not filled)"
+            if tr.n > len(filled) else "",
+        )  # fmt: skip
+        out[name] = sorted(filled, key=lambda c: c.signal_ts)
+    return out
 
 
 def _consider(tr: _Track, result: ScanResult, instrument: Instrument, ts: datetime) -> None:
@@ -320,11 +360,15 @@ def _consider(tr: _Track, result: ScanResult, instrument: Instrument, ts: dateti
     if sig.score < st.backtest.study_min_score or sig.rr < st.backtest.study_min_rr:
         return
     tr.n += 1
+    limit = st.scoring.entry is EntryMode.LIMIT_POST_ONLY
     tr.open_c.append(Candidate(
         cid=f"{instrument.symbol}-{tr.n}", symbol=instrument.symbol, signal_ts=ts,
         score=sig.score, rr=sig.rr, risk_per_unit=float(sig.risk), stop=float(sig.stop),
         targets=[(float(x.price), x.allocation) for x in sig.targets],
         tags=tags_for(result, sig), mirror=tr.fm.mirror,
+        limit=float(sig.entry) if limit else None,
+        entry_deadline=ts + timedelta(seconds=float(st.execution.entry_timeout_s))
+        if limit else None,
     ))  # fmt: skip
     tr.band_lo, tr.band_hi = math.inf, -math.inf  # the new candidate enters on the next print
 
@@ -344,6 +388,7 @@ def _band(open_c: Sequence[Candidate], fm: FillModel) -> tuple[float, float]:
 
 
 def warmup_start(settings: Settings, first_day: datetime) -> datetime:
-    """History needed before the first evaluated day (ATR + lookbacks + a margin)."""
-    need = max(settings.scanner.atr_period_sessions, max(settings.scanner.lookback_sessions)) + 3
-    return first_day - timedelta(days=need)
+    """History needed before the first evaluated day: everything the analysis keeps (ATR,
+    lookbacks, RVOL, naked POCs) plus a margin, so a chunk of a long run starts in exactly
+    the state the continuous replay would have reached."""
+    return first_day - timedelta(days=history_sessions(settings) + 2)

@@ -485,6 +485,14 @@ class EntryMode(str, Enum):
     LIMIT_POST_ONLY = "limit_post_only"
 
 
+# Values of orderflow.modules.amt.DayType (kept here so config stays import-free; a test
+# checks they match).
+DAY_TYPES = (
+    "non_trend", "normal", "normal_variation", "trend", "double_distribution_trend",
+    "neutral_center", "neutral_extreme",
+)  # fmt: skip
+
+
 class RrBasis(str, Enum):
     WEIGHTED = "weighted"  # allocation-weighted average of all targets
     FIRST = "first"  # first target only (most conservative)
@@ -513,6 +521,16 @@ class ScoringSettings(_Strict):
     require_components: dict[str, Annotated[float, Field(ge=0, le=1)]] | None = None
     # Strategy filter: only lows of at least this many sessions (7 = 7-day lows only).
     require_min_window_sessions: Annotated[int, Field(ge=1)] | None = None
+    # Strategy filter: trade only when today's auction so far is one of these day types
+    # (amt day-type classification at the moment of the scan, e.g. [trend]).
+    require_day_types: list[str] | None = None
+    # Strategy filter, "wait for the turn": after today's low, a confirm_interval bar must
+    # have CLOSED above the high of the confirm_interval bar that made the low.
+    confirm_turn: bool = False
+    confirm_interval: str = "15m"
+    # Limit (post-only) entries are priced this many ticks below the last trade, so the
+    # order rests on the book instead of crossing the spread (post-only would reject it).
+    limit_offset_ticks: Annotated[int, Field(ge=0)] = 1
     at_low_untested_credit: Annotated[float, Field(ge=0, le=1)]
     absorption_pending_credit: Annotated[float, Field(ge=0, le=1)]
     iceberg_bonus: Annotated[float, Field(ge=0, le=1)]
@@ -546,6 +564,11 @@ class ScoringSettings(_Strict):
             raise ValueError("at least one scoring weight must be positive")
         if self.require_components and not set(self.require_components) <= set(SCORE_COMPONENTS):
             raise ValueError(f"scoring.require_components keys must be among {SCORE_COMPONENTS}")
+        if self.require_day_types is not None and (
+            not self.require_day_types or not set(self.require_day_types) <= set(DAY_TYPES)
+        ):
+            raise ValueError(f"scoring.require_day_types must be a non-empty list of {DAY_TYPES}")
+        parse_interval(self.confirm_interval)
         if set(self.gamma_credit) != {"positive", "neutral", "negative"}:
             raise ValueError("gamma_credit needs keys positive, neutral, negative")
         if self.directions != ["long"]:
@@ -743,6 +766,11 @@ class WalkForwardMode(str, Enum):
     ROLLING = "rolling"  # train on the previous fold only
 
 
+class DataSource(str, Enum):
+    BINANCE = "binance"  # Binance USD-M aggTrades (data.binance.vision)
+    BYBIT = "bybit"  # Bybit USDT perpetual trades (public.bybit.com), the bot's exchange
+
+
 class BacktestSettings(_Strict):
     data_dir: str
     data_url: str
@@ -768,6 +796,14 @@ class BacktestSettings(_Strict):
     mirror_multiplier: Annotated[float, Field(gt=1.0)] = 2.0
     # Icebergs and GEX recorded by the app (the 'recordings' branch, see runtime.recorder).
     recordings_dir: str = "data/recordings"
+    # Where the trades come from (the command line's --source overrides this).
+    data_source: DataSource = DataSource.BINANCE
+    bybit_data_dir: str = "data/bybit"
+    bybit_data_url: str = "https://public.bybit.com/trading"
+    # Long runs are replayed in chunks of this many days (in parallel where possible); each
+    # chunk keeps replaying up to chunk_exit_days past its end so open trades can close.
+    chunk_days: Annotated[int, Field(ge=7)] = 183
+    chunk_exit_days: Annotated[int, Field(ge=1, le=30)] = 5
 
     @model_validator(mode="after")
     def _grid(self) -> BacktestSettings:

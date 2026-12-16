@@ -5,14 +5,21 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
-from orderflow.core.config import RrBasis, ScoringSettings, Settings, ValidationError
-from orderflow.core.models import Instrument, Side
+from orderflow.core.config import (
+    DAY_TYPES,
+    EntryMode,
+    RrBasis,
+    ScoringSettings,
+    Settings,
+    ValidationError,
+)
+from orderflow.core.models import Bar, Instrument, Side
 from orderflow.core.sessions import SessionCalendar
 from orderflow.modules.absorption import AbsorptionEvent, AbsorptionStatus
 from orderflow.modules.amt import LowBehavior, MarketState
@@ -20,7 +27,7 @@ from orderflow.modules.exhaustion import ExhaustionResult
 from orderflow.modules.footprint import Divergence, DivergenceKind
 from orderflow.modules.gex import compute_gex
 from orderflow.modules.scanner import SweepTag
-from orderflow.modules.scoring import Decision, log_decision, score_setup
+from orderflow.modules.scoring import Decision, log_decision, score_setup, turn_confirmed
 from orderflow.modules.volume_nodes import NodeKind, VolumeNode
 from orderflow.pipeline.replay import ScanResult
 from orderflow.sim.synthetic_options import synthetic_chain
@@ -355,3 +362,68 @@ def test_second_batch_of_strategy_profiles() -> None:
     q = load("quick_exit").scoring
     assert q.max_targets == 1 and q.target_allocations == [1.0]
     assert load("mle2_maker").scoring.fee_rate_round_trip == 0.00075  # stop exits pay taker
+
+
+# --- strategy filters: wait for the turn, day types; limit entries ------------------------
+
+
+def _bar(start: datetime, low: float, high: float, close: float) -> Bar:
+    return Bar("BINANCE_USDM:BTCUSDT", "5m", start, start + timedelta(minutes=5), D(str(close)),
+               D(str(high)), D(str(low)), D(str(close)), D(1), D(0), D(1), 1)  # fmt: skip
+
+
+def _with_bars(r: ScanResult, bars: list[Bar]) -> ScanResult:
+    low = min(b.low for b in bars)
+    return replace(r, today_bars=tuple(bars), candidate=replace(r.candidate, session_low=low))
+
+
+def test_turn_confirmed_needs_a_close_above_the_low_bars_high(base: ScanResult) -> None:
+    t = datetime(2026, 3, 2, 9, 0, tzinfo=UTC)  # 15m-aligned
+    m = timedelta(minutes=5)
+    # 15m bar 1 makes the low (high 100.5); bar 2 closes 100.4; bar 3 closes 100.6
+    b1 = [
+        _bar(t, 100, 100.5, 100.2),
+        _bar(t + m, 99, 100.4, 99.5),
+        _bar(t + 2 * m, 99.2, 100, 99.8),
+    ]
+    b2 = [_bar(t + 3 * m, 99.5, 100.4, 100.1), _bar(t + 4 * m, 99.9, 100.4, 100.3),
+          _bar(t + 5 * m, 100, 100.45, 100.4)]  # fmt: skip
+    b3 = [_bar(t + 6 * m, 100.2, 100.7, 100.5), _bar(t + 7 * m, 100.3, 100.8, 100.6)]
+    ok, why = turn_confirmed(_with_bars(base, b1 + b2), "15m")
+    assert not ok and "no 15m close above 100.5" in why
+    ok, _ = turn_confirmed(_with_bars(base, b1 + b2 + b3), "15m")
+    assert not ok  # bar 3 is still forming (2 of 3 bars closed)
+    b3.append(_bar(t + 8 * m, 100.4, 100.9, 100.7))
+    ok, why = turn_confirmed(_with_bars(base, b1 + b2 + b3), "15m")
+    assert ok and "closed at 100.7" in why
+    # a new low in the forming bar resets it
+    r = _with_bars(base, b1 + b2 + b3)
+    r = replace(r, candidate=replace(r.candidate, session_low=D("98")))
+    assert not turn_confirmed(r, "15m")[0]
+
+
+def test_confirm_turn_and_day_type_filters_are_vetoes(base: ScanResult) -> None:
+    r = with_evidence(base)
+    conf = S.model_copy(update={"scoring": S.scoring.model_copy(update={"confirm_turn": True})})
+    sig = score_setup(replace(r, today_bars=()), conf)
+    assert any("waiting for the turn" in v for v in sig.vetoes)
+    assert r.context is not None
+    today = r.context.current.day_type.value
+    other = next(d for d in DAY_TYPES if d != today)
+    for want, vetoed in (([other], True), ([today], False)):
+        cfg = S.model_copy(
+            update={"scoring": S.scoring.model_copy(update={"require_day_types": want})}
+        )
+        sig = score_setup(r, cfg)
+        assert any("strategy trades only on" in v for v in sig.vetoes) is vetoed
+    with pytest.raises(ValidationError):
+        ScoringSettings.model_validate({**S.scoring.model_dump(), "require_day_types": ["sunny"]})
+
+
+def test_limit_entry_rests_below_the_last_trade(base: ScanResult) -> None:
+    cfg = S.model_copy(update={"scoring": S.scoring.model_copy(
+        update={"entry": EntryMode.LIMIT_POST_ONLY, "limit_offset_ticks": 1})})  # fmt: skip
+    sig = score_setup(with_evidence(base), cfg)
+    assert sig.entry == base.candidate.last_price - D("0.1")
+    market = score_setup(with_evidence(base), S)
+    assert market.entry > base.candidate.last_price and sig.rr and market.rr and sig.rr > market.rr

@@ -95,6 +95,19 @@ object Prefs {
     fun isTestnet(ctx: Context) = flag(ctx, "testnet", true)
     fun isBybitDemo(ctx: Context) = flag(ctx, "bybit_demo", false)
     fun isBybit(ctx: Context) = get(ctx, "venue", "binance_usdm") == "bybit_linear"
+    /** Paper, or live mode on an exchange's demo/testnet account: never real money. */
+    fun isPractice(ctx: Context) = !isLive(ctx) ||
+        (if (isBybit(ctx)) isTestnet(ctx) || isBybitDemo(ctx) else isTestnet(ctx))
+
+    /** One-time (build 34): practice accounts with the one-order allowance off get $100, so
+     *  BTC, ETH and SOL (one smallest order: about $90, $35, $15) can trade with $5-10
+     *  orders. Those are the coins the backtests cover. Real-money accounts are untouched. */
+    fun migrateLotCap(ctx: Context) {
+        if (flag(ctx, "lot_cap_practice_v1", false)) return
+        val cur = get(ctx, "lot_cap", "0").trim().toDoubleOrNull() ?: 0.0
+        if (isPractice(ctx) && cur == 0.0) save(ctx, mapOf("lot_cap" to "100"))
+        save(ctx, mapOf("lot_cap_practice_v1" to true))
+    }
     fun isMultiStrategyLive(ctx: Context) = flag(ctx, "multi_strategy_live", true)
     fun isFastStart(ctx: Context) = flag(ctx, "fast_start_from_cache", true)
 
@@ -166,6 +179,9 @@ object Prefs {
         "deep_sweep_absorption" -> "Deep sweep + absorption (no real money)"
         "buying_tail" -> "Buying tail (no real money)"
         "quick_exit" -> "Quick exit (no real money)"
+        "confirmed_turn" -> "Wait for the turn (no real money)"
+        "trend_days" -> "Trend days only (no real money)"
+        "deep_sweep_limit" -> "Deep sweep, limit entry (no real money)"
         else -> name.replace('_', ' ').replaceFirstChar { it.uppercase() }
     }
 
@@ -203,6 +219,7 @@ object Prefs {
 
     /** The user's choices, layered over settings.yaml by the engine. */
     fun writeOverrides(ctx: Context) {
+        migrateLotCap(ctx)
         val symbols = symbols(ctx).joinToString(", ")
         val venue = if (isBybit(ctx)) "bybit_linear" else "binance_usdm"
         val other = if (isBybit(ctx)) "binance_usdm" else "bybit_linear"

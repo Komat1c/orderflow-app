@@ -35,6 +35,9 @@ const STRAT_LABELS = {
   deep_sweep_absorption: "Deep sweep + absorption (demo)",
   buying_tail: "Buying tail (demo)",
   quick_exit: "Quick exit (demo)",
+  confirmed_turn: "Wait for the turn (demo)",
+  trend_days: "Trend days only (demo)",
+  deep_sweep_limit: "Deep sweep, limit entry (demo)",
 };
 const sLabel = (name) => STRAT_LABELS[name] || String(name || "standard").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 
@@ -786,7 +789,7 @@ document.body.addEventListener("click", (ev) => { if (ev.target.id === "ghClose"
 
 $("ghRunBtn").addEventListener("click", async () => {
   const symbols = $("ghSymbols").value.split(",").map((s) => s.trim().toUpperCase()).filter(Boolean);
-  const body = { symbols, profile: $("ghStrategy").value, days: $("ghDays").value, start: $("ghStart").value, end: $("ghEnd").value };
+  const body = { symbols, profile: $("ghStrategy").value, days: $("ghDays").value, start: $("ghStart").value, end: $("ghEnd").value, source: $("ghSource").value };
   $("ghRunBtn").disabled = true;
   try {
     await api("gh/run", "POST", body);
@@ -796,6 +799,15 @@ $("ghRunBtn").addEventListener("click", async () => {
   finally { $("ghRunBtn").disabled = false; }
 });
 $("ghRefresh").addEventListener("click", refreshGh);
+$("dcBtn").addEventListener("click", async () => {
+  $("dcBtn").disabled = true;
+  try {
+    const r = await api("gh/democheck", "POST", { days: Number($("dcDays").value) || 7 });
+    toast(`Sent ${r.trades} trade${r.trades === 1 ? "" : "s"} (${r.inputs.symbols}). The check shows up under Runs, then Reports.`);
+    setTimeout(refreshGh, 5000);
+  } catch (e) { toast(e.message); }
+  finally { $("dcBtn").disabled = false; }
+});
 setInterval(() => { if ($("tab-backtest").classList.contains("active")) refreshGh(); }, 30000);
 
 

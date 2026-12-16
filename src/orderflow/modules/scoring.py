@@ -32,9 +32,15 @@ so their effect can be checked on other periods.
 Hard rejections (vetoes) apply regardless of score: price still below the low,
 initiative acceptance below the low, stop too wide, no target, R:R below ``min_rr``.
 
+Strategy filters (vetoes when switched on by a profile): deep sweep only, minimum low
+window, required components, required day types (``require_day_types``: today's auction so
+far must be e.g. a trend day) and "wait for the turn" (``confirm_turn``: after today's low,
+a ``confirm_interval`` bar has closed above the high of the bar that made the low).
+
 Trade construction (long)
 -------------------------
-* Entry: current price plus ``slippage_ticks``.
+* Entry: current price plus ``slippage_ticks`` (market); for limit post-only entries the
+  limit price, ``limit_offset_ticks`` below the last trade so the order rests on the book.
 * Stop: below the nearest LVN under the entry (zone low minus a buffer) if within
   ``max_stop_atr``; otherwise just below today's swept low. Widened to ``min_stop_atr``.
 * Targets: composite POC and VAH, HVNs, naked POCs and the GEX call wall above the entry,
@@ -48,14 +54,21 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from orderflow.core.config import RrBasis, ScoringSettings, Settings, TargetSource
-from orderflow.core.models import ZERO
+from orderflow.core.config import (
+    EntryMode,
+    RrBasis,
+    ScoringSettings,
+    Settings,
+    TargetSource,
+    parse_interval,
+)
+from orderflow.core.models import ZERO, Bar
 from orderflow.modules.absorption import AbsorptionStatus
 from orderflow.modules.amt import LowBehavior, MarketState, WindowContext
 from orderflow.modules.footprint import DivergenceKind
@@ -64,6 +77,7 @@ from orderflow.modules.scanner import SweepTag, WindowResult
 from orderflow.pipeline.replay import ScanResult
 
 log = logging.getLogger("orderflow.decisions")
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _THRESHOLD_PREFIXES = ("R:R ", "coverage ", "score ")
 
 
@@ -240,6 +254,37 @@ def _gamma(result: ScanResult, cfg: ScoringSettings) -> tuple[float | None, str]
     return value, why
 
 
+def turn_confirmed(result: ScanResult, interval: str) -> tuple[bool, str]:
+    """"Wait for the turn": has an ``interval`` bar closed above the high of the ``interval``
+    bar that made today's low? Uses closed bars only (bars aligned to the epoch, like every
+    bar in the app); a new low in the forming bar resets it."""
+    step = parse_interval(interval)
+    groups: list[tuple[int, list[Bar]]] = []
+    for b in result.today_bars:
+        k = int((b.start - _EPOCH) // step)
+        if groups and groups[-1][0] == k:
+            groups[-1][1].append(b)
+        else:
+            groups.append((k, [b]))
+    if not groups:
+        return False, f"waiting for the turn: no closed {interval} bar today yet"
+    lows = [min(b.low for b in bars) for _, bars in groups]
+    low = min(lows)
+    c = result.candidate
+    if c.session_low is not None and c.session_low < low:
+        return False, f"waiting for the turn: new low {c.session_low} still forming"
+    i = lows.index(low)
+    high = max(b.high for b in groups[i][1])
+    for k, bars in groups[i + 1 :]:
+        complete = bars[-1].end >= _EPOCH + step * (k + 1)
+        if complete and bars[-1].close > high:
+            return True, (
+                f"turn confirmed: a {interval} bar closed at {bars[-1].close}, above {high} "
+                f"(the high of the bar that made the low {low})"
+            )
+    return False, f"waiting for the turn: no {interval} close above {high} since the low {low}"
+
+
 # ----------------------------------------------------------------------------- trade levels
 
 
@@ -324,6 +369,18 @@ def score_setup(result: ScanResult, settings: Settings) -> TradeSignal:
             rejections.append(f"strategy needs {comp} >= {need:.2f} (got {got})")
     if w.swept and not w.reclaimed:
         rejections.append(f"price still below the {w.sessions}D low: no reclaim yet")
+    if cfg.require_day_types:
+        dt = result.context.current.day_type.value if result.context is not None else None
+        if dt not in cfg.require_day_types:
+            rejections.append(
+                f"strategy trades only on {'/'.join(cfg.require_day_types)} days "
+                f"(today so far: {dt or 'unknown'})"
+            )
+    if cfg.confirm_turn:
+        ok, why = turn_confirmed(result, cfg.confirm_interval)
+        reasons.append(why)
+        if not ok:
+            rejections.append(why)
     if cfg.require_deep_sweep and not (w.sweep is SweepTag.FOLLOW_THROUGH and w.reclaimed):
         rejections.append(f"not a deep sweep-and-reclaim of the {w.sessions}D low")
     if cfg.veto_no_follow_through_sweep and w.sweep is SweepTag.NO_FOLLOW_THROUGH:
@@ -334,7 +391,10 @@ def score_setup(result: ScanResult, settings: Settings) -> TradeSignal:
         rejections.append("initiative selling accepted below the low (continuation, not reversal)")
 
     # trade levels
-    entry = _round(c.last_price + tick * cfg.slippage_ticks, tick, down=False)
+    if cfg.entry is EntryMode.LIMIT_POST_ONLY:  # a resting bid, not a cross of the spread
+        entry = _round(c.last_price - tick * cfg.limit_offset_ticks, tick, down=True)
+    else:
+        entry = _round(c.last_price + tick * cfg.slippage_ticks, tick, down=False)
     stop, stop_basis = _stop(result, entry, cfg)
     min_dist = c.atr * Decimal(str(cfg.min_stop_atr))
     if entry - stop < min_dist:

@@ -1,7 +1,16 @@
 """Run a backtest.
 
     python -m orderflow.backtest --symbols BTCUSDT,ETHUSDT --start 2026-10-01 --end 2026-11-30 --download
+    python -m orderflow.backtest --source bybit ...         # Bybit trades (the bot's exchange)
     python -m orderflow.backtest --demo                      # synthetic data, offline (pipeline check)
+
+Long periods are replayed in chunks (``backtest.chunk_days``), each with its own warm-up and
+a few extra days so its open trades can close; chunks run in parallel (``--jobs``). On
+GitHub the chunks are spread over several machines:
+
+    --print-chunks 2              # JSON list of chunk groups (2 chunks per machine)
+    --chunks SYM:first:last,...   # replay these chunks only, save them to --parts-out
+    --from-parts DIR              # build the report from saved chunks
 
 On GitHub: Actions -> "Backtest" -> Run workflow. The report is committed to reports/.
 """
@@ -10,10 +19,12 @@ from __future__ import annotations
 
 import argparse
 import itertools
+import json
 import logging
-from collections.abc import Iterator
+import pickle
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -38,9 +49,16 @@ log = logging.getLogger("orderflow.backtest")
 
 
 def resolve_instruments(
-    settings: Settings, symbols: list[str], config: Path
+    settings: Settings, symbols: list[str], config: Path, source: str = data.BINANCE
 ) -> dict[str, Instrument]:
-    """Exchange metadata from Binance when reachable, else config/instruments.yaml."""
+    """Exchange metadata for the data's exchange. Bybit: config/instruments.yaml, else the
+    tick size is inferred from the data. Binance: exchangeInfo when reachable, else
+    config/instruments.yaml."""
+    if source == data.BYBIT:
+        bybit = load_offline_instruments(
+            config.resolve().parent / "instruments.yaml", Venue.BYBIT_LINEAR
+        )
+        return {s: bybit.get(s) or placeholder(s, Venue.BYBIT_LINEAR) for s in symbols}
     offline = load_offline_instruments(
         config.resolve().parent / "instruments.yaml", Venue.BINANCE_USDM
     )
@@ -71,8 +89,8 @@ INFER_TICK = Decimal("1e-18")  # sentinel: marks an instrument whose tick size c
 TICK_SAMPLE = 50_000  # prints inspected to infer a tick size
 
 
-def placeholder(symbol: str) -> Instrument:
-    return Instrument(symbol, Venue.BINANCE_USDM, AssetClass.CRYPTO_PERP, INFER_TICK,
+def placeholder(symbol: str, venue: Venue = Venue.BINANCE_USDM) -> Instrument:
+    return Instrument(symbol, venue, AssetClass.CRYPTO_PERP, INFER_TICK,
                       Decimal("0.001"), Decimal(5))  # fmt: skip
 
 
@@ -105,10 +123,37 @@ def strategy_settings(
     return {n: build_profile_settings(base, root, n) for n in names}
 
 
-RunArgs = tuple[str, str | None, Instrument, str, str, bool, bool, list[str] | None]
-
-
 Coverage = dict[str, int]  # recorded days: iceberg_days, gex_days, days
+Stats = dict[str, dict[str, int]]  # per strategy: setups, unfilled (limit entries)
+
+
+@dataclass(frozen=True)
+class Job:
+    """One symbol over ``first..last`` (Cairo session dates on which setups are taken)."""
+
+    config: str
+    overrides: str | None
+    inst: Instrument
+    first: str
+    last: str
+    download: bool
+    demo: bool
+    names: list[str] | None
+    source: str = data.BINANCE
+    exit_days: int = 0  # replay this many days past ``last`` so open trades can close
+
+
+@dataclass
+class Part:
+    """A replayed chunk, as saved between machines."""
+
+    symbol: str
+    first: str
+    last: str
+    inst: Instrument
+    results: dict[str, list[Candidate]]
+    coverage: Coverage
+    stats: Stats = field(default_factory=dict)
 
 
 def gex_currency_for(settings: Settings, symbol: str) -> str | None:
@@ -121,29 +166,32 @@ def gex_currency_for(settings: Settings, symbol: str) -> str | None:
     return None
 
 
-def _run_symbol(args: RunArgs) -> tuple[dict[str, list[Candidate]], Coverage]:
-    config, overrides, inst, first_s, last_s, download, demo, names = args
-    strategies = strategy_settings(config, overrides, names)
+def _run_symbol(job: Job) -> Part:
+    strategies = strategy_settings(job.config, job.overrides, job.names)
     settings = next(iter(strategies.values()))  # data, sessions and analysis are shared
     configure_logging(settings.app.log_level, settings.app.log_json)
     cal = SessionCalendar.from_settings(settings.session)
-    first, last = date.fromisoformat(first_s), date.fromisoformat(last_s)
+    first, last = date.fromisoformat(job.first), date.fromisoformat(job.last)
+    inst = job.inst
     evaluate_from = cal.session(first).start
-    if demo:
+    until = cal.session(last).end if job.exit_days else None
+    if job.demo:
         trades = demo_trades(inst, cal, first, last)
     else:
         bt = settings.backtest
+        bybit = job.source == data.BYBIT
         warm = warmup_start(settings, datetime.combine(first, datetime.min.time(), UTC)).date()
         # Raw archives are deleted after caching only when this run downloaded them.
         trades = data.stream_trades(
-            Path(bt.data_dir),
-            bt.data_url,
+            Path(bt.bybit_data_dir if bybit else bt.data_dir),
+            bt.bybit_data_url if bybit else bt.data_url,
             inst,
             warm,
-            last,
+            last + timedelta(days=job.exit_days),
             bt.compression_ms,
-            download,
-            keep_raw=not download,
+            job.download,
+            keep_raw=not job.download,
+            source=job.source,
         )
     if inst.tick_size == INFER_TICK:
         inst, trades = infer_tick(iter(trades), inst)
@@ -162,7 +210,7 @@ def _run_symbol(args: RunArgs) -> tuple[dict[str, list[Candidate]], Coverage]:
     rec_root = Path(settings.backtest.recordings_dir)
     recordings = None
     cov: Coverage = {"iceberg_days": 0, "gex_days": 0, "days": (last - first).days + 1}
-    if not mirror and not demo and rec_root.is_dir():  # recordings are of the real market
+    if not mirror and not job.demo and rec_root.is_dir():  # recordings are of the real market
         recordings = data.load_recordings(
             rec_root, inst.symbol, gex_currency_for(settings, inst.symbol), first, last
         )
@@ -172,10 +220,55 @@ def _run_symbol(args: RunArgs) -> tuple[dict[str, list[Candidate]], Coverage]:
         )
         log.info("%s: recordings for %d iceberg / %d GEX days", inst.symbol,
                  cov["iceberg_days"], cov["gex_days"])  # fmt: skip
+    stats: Stats = {}
     out = simulate_strategies(
-        strategies, inst, trades, evaluate_from, mirror=mirror, recordings=recordings
-    )
-    return out, cov
+        strategies, inst, trades, evaluate_from, mirror=mirror, recordings=recordings,
+        evaluate_until=until, stats=stats,
+    )  # fmt: skip
+    return Part(inst.symbol, job.first, job.last, inst, out, cov, stats)
+
+
+def chunk_jobs(base: Job, first: date, last: date, chunk_days: int, exit_days: int) -> list[Job]:
+    """Split one symbol's period into chunks; every chunk but the last keeps replaying
+    ``exit_days`` past its end so its open trades can close (no new setups then)."""
+    out = []
+    a = first
+    while a <= last:
+        b = min(last, a + timedelta(days=chunk_days - 1))
+        out.append(replace(base, first=a.isoformat(), last=b.isoformat(),
+                           exit_days=exit_days if b < last else 0))  # fmt: skip
+        a = b + timedelta(days=1)
+    return out
+
+
+def merge_parts(symbols: Sequence[str], parts: Sequence[Part]) -> list[Part]:
+    """One Part per symbol (in ``symbols`` order) from its chunks."""
+    merged = []
+    for sym in symbols:
+        mine = sorted((p for p in parts if p.symbol == sym), key=lambda p: p.first)
+        if not mine:
+            raise SystemExit(f"{sym}: no replayed chunks")
+        names = list(mine[0].results)
+        results = {n: sorted((c for p in mine for c in p.results[n]), key=lambda c: c.signal_ts)
+                   for n in names}  # fmt: skip
+        cov: Coverage = {}
+        stats: Stats = {}
+        for p in mine:
+            for k, v in p.coverage.items():
+                cov[k] = cov.get(k, 0) + v
+            for n, st in p.stats.items():
+                acc = stats.setdefault(n, {})
+                for k, v in st.items():
+                    acc[k] = acc.get(k, 0) + v
+        merged.append(Part(sym, mine[0].first, mine[-1].last, mine[0].inst, results, cov, stats))
+    return merged
+
+
+def run_jobs(jobs: Sequence[Job], workers: int) -> list[Part]:
+    if workers > 1 and len(jobs) > 1:
+        with ProcessPoolExecutor(max_workers=workers) as pool:
+            return list(pool.map(_run_symbol, jobs))
+    return [_run_symbol(j) for j in jobs]
 
 
 def demo_trades(inst: Instrument, cal: SessionCalendar, first: date, last: date) -> Iterator[Trade]:
@@ -234,13 +327,13 @@ def parse_account(spec: str | None, settings: Settings) -> tuple[float, AccountS
 
 def run_many(
     args: argparse.Namespace, settings: Settings, cal: SessionCalendar, symbols: list[str],
-    first: date, last: date, insts: dict[str, Instrument],
-    results: list[dict[str, list[Candidate]]], names: list[str],
-    coverage: dict[str, Coverage] | None = None,
+    first: date, last: date, parts: list[Part], names: list[str], source: str,
 ) -> None:  # fmt: skip
     """One replay, many strategies: a full report per strategy, a ranking summary and the
     whole account as the bot would trade it."""
     strategies = strategy_settings(args.config, args.overrides, names)
+    insts = {p.symbol: p.inst for p in parts}
+    coverage = {p.symbol: p.coverage for p in parts}
     out = args.out or Path("reports") / (
         f"{datetime.now(UTC):%Y%m%d-%H%M}-{'-'.join(symbols)}-"
         + ("all" if names == ["all"] else "multi")
@@ -248,7 +341,7 @@ def run_many(
     rows: list[StrategyRow] = []
     per: dict[str, list[Candidate]] = {}
     for name, st in strategies.items():
-        cands = sorted((c for r in results for c in r[name]), key=lambda c: c.signal_ts)
+        cands = sorted((c for p in parts for c in p.results[name]), key=lambda c: c.signal_ts)
         per[name] = cands
         start_equity = float(st.account.paper_starting_balance)
         configured = simulate_portfolio(
@@ -257,10 +350,11 @@ def run_many(
         wf = walk_forward(
             cands, st, cal, cal.session(first).start, cal.session(last).end, start_equity
         )
-        per_symbol = {s: len(r[name]) for s, r in zip(symbols, results, strict=True)}
+        per_symbol = {p.symbol: len(p.results[name]) for p in parts}
         v = write_report(
             out / name, st, cal, symbols, first, last, cands, configured, wf, args.demo,
-            per_symbol, profile=name, coverage=coverage,
+            per_symbol, profile=name, coverage=coverage, source=source,
+            unfilled=_unfilled(parts, name),
         )  # fmt: skip
         rows.append(StrategyRow(name, v, [t.candidate.r for t in wf.oos_taken]))
     base = load_settings(args.config, args.overrides, apply_strategy=False)
@@ -283,9 +377,22 @@ def run_many(
         account = simulate_account(per, strategies, base, cal, equity, sizer_for)
     headline = write_summary(
         out, base, cal, symbols, first, last, rows, account, sizing, args.demo,
-        account_lots_from="Bybit" if account is not None else "",
+        account_lots_from="Bybit" if account is not None else "", source=source,
     )  # fmt: skip
+    if args.reconcile:
+        from orderflow.backtest.reconcile import write_reconcile
+
+        write_reconcile(
+            out, Path(args.reconcile), per, account, cal, insts,
+            {n: (st.scoring.min_score, st.scoring.min_rr) for n, st in strategies.items()},
+        )  # fmt: skip
     print(f"{headline}\nreport: {out / 'README.md'}")
+
+
+def _unfilled(parts: Sequence[Part], name: str) -> tuple[int, int]:
+    """(limit entries never filled, setups) over every symbol, for one strategy."""
+    st = [p.stats.get(name, {}) for p in parts]
+    return sum(x.get("unfilled", 0) for x in st), sum(x.get("setups", 0) for x in st)
 
 
 def main() -> None:
@@ -298,9 +405,11 @@ def main() -> None:
     p.add_argument("--start", help="first evaluated day (YYYY-MM-DD); default: --days ago")
     p.add_argument("--end", help="last evaluated day; default: yesterday")
     p.add_argument("--days", type=int, default=60)
+    p.add_argument("--download", action="store_true", help="fetch missing daily trade files")
     p.add_argument(
-        "--download", action="store_true", help="fetch missing files from data.binance.vision"
-    )
+        "--source", choices=data.SOURCES,
+        help="trade data: binance (default from settings) or bybit (the bot's exchange)",
+    )  # fmt: skip
     p.add_argument("--jobs", type=int, default=1)
     p.add_argument("--out", type=Path)
     p.add_argument("--demo", action="store_true", help="synthetic data (offline pipeline check)")
@@ -314,11 +423,22 @@ def main() -> None:
         help="for the account simulation: 'equity,min_usd,max_usd[,lot_cap_usd]' fixed order "
         "value per trade (as set in the app); default: from the settings files",
     )
+    p.add_argument("--print-chunks", type=int, metavar="N",
+                   help="print the chunks as a JSON list of groups of N, then exit")  # fmt: skip
+    p.add_argument("--chunks", help="replay only these chunks (SYMBOL:first:last,...)")
+    p.add_argument("--parts-out", type=Path, help="save replayed chunks here (with --chunks)")
+    p.add_argument("--from-parts", type=Path, help="build the report from saved chunks")
+    p.add_argument("--reconcile", help="the app's demo trades (JSON): compare trade by trade")
+    p.add_argument(
+        "--instruments", type=Path,
+        help="JSON {symbol: {tick_size, lot_size, min_notional}} (e.g. from the app)",
+    )  # fmt: skip
     args = p.parse_args()
     names = [n.strip() for n in (args.strategies or "").split(",") if n.strip()] or None
 
     settings = load_settings(args.config, args.overrides)
     configure_logging(settings.app.log_level, settings.app.log_json)
+    source = args.source or settings.backtest.data_source.value
     cal = SessionCalendar.from_settings(settings.session)
     symbols = [s.strip().upper() for s in args.symbols.split(",") if s.strip()]
     if args.demo:
@@ -327,36 +447,65 @@ def main() -> None:
         date.fromisoformat(args.end) if args.end else datetime.now(UTC).date() - timedelta(days=1)
     )
     first = date.fromisoformat(args.start) if args.start else last - timedelta(days=args.days - 1)
-    insts = (
-        load_offline_instruments(args.config.resolve().parent / "instruments.yaml")
-        if args.demo
-        else resolve_instruments(settings, symbols, args.config)
-    )
-    jobs = [
-        (
-            str(args.config),
-            str(args.overrides) if args.overrides else None,
-            insts[s],
-            first.isoformat(),
-            last.isoformat(),
-            args.download,
-            args.demo,
-            names,
-        )
-        for s in symbols
-    ]
-    if args.jobs > 1 and len(jobs) > 1:
-        with ProcessPoolExecutor(max_workers=args.jobs) as pool:
-            results = list(pool.map(_run_symbol, jobs))
+
+    if args.from_parts:
+        parts = [pickle.loads(f.read_bytes()) for f in sorted(args.from_parts.rglob("*.pkl"))]
     else:
-        results = [_run_symbol(j) for j in jobs]
-    coverage = {s: cov for s, (_, cov) in zip(symbols, results, strict=True)}
-    outs = [r for r, _ in results]
+        insts = (
+            load_offline_instruments(args.config.resolve().parent / "instruments.yaml")
+            if args.demo
+            else resolve_instruments(settings, symbols, args.config, source)
+        )
+        if args.instruments:
+            insts.update(_instruments_json(args.instruments, source))
+        bt = settings.backtest
+        jobs = [
+            j
+            for s in symbols
+            for j in chunk_jobs(
+                Job(
+                    str(args.config),
+                    str(args.overrides) if args.overrides else None,
+                    insts[s],
+                    first.isoformat(),
+                    last.isoformat(),
+                    args.download,
+                    args.demo,
+                    names,
+                    source,
+                ),
+                # synthetic data depends on its date range: never chunked
+                first,
+                last,
+                (last - first).days + 1 if args.demo else bt.chunk_days,
+                bt.chunk_exit_days,
+            )
+        ]
+        if args.print_chunks:
+            n = max(1, args.print_chunks)
+            specs = [f"{j.inst.symbol}:{j.first}:{j.last}" for j in jobs]
+            print(json.dumps([",".join(specs[i : i + n]) for i in range(0, len(specs), n)]))
+            return
+        if args.chunks:
+            want = {c.strip() for c in args.chunks.split(",") if c.strip()}
+            jobs = [j for j in jobs if f"{j.inst.symbol}:{j.first}:{j.last}" in want]
+            if len(jobs) != len(want):
+                raise SystemExit(f"unknown chunks in {sorted(want)}")
+        parts = run_jobs(jobs, args.jobs)
+        if args.parts_out:
+            args.parts_out.mkdir(parents=True, exist_ok=True)
+            for part in parts:
+                (args.parts_out / f"{part.symbol}-{part.first}.pkl").write_bytes(pickle.dumps(part))
+            print(f"saved {len(parts)} chunk(s) to {args.parts_out}")
+            return
+    merged = merge_parts(symbols, parts)
     if names:
-        run_many(args, settings, cal, symbols, first, last, insts, outs, names, coverage)
+        run_many(args, settings, cal, symbols, first, last, merged, names, source)
         return
-    per_symbol = {s: len(r[""]) for s, r in zip(symbols, outs, strict=True)}
-    cands = sorted((c for r in outs for c in r[""]), key=lambda c: c.signal_ts)
+    if args.reconcile:
+        raise SystemExit("--reconcile needs --strategies (the strategies the bot ran)")
+    per_symbol = {m.symbol: len(m.results[""]) for m in merged}
+    cands = sorted((c for m in merged for c in m.results[""]), key=lambda c: c.signal_ts)
     start_equity = float(settings.account.paper_starting_balance)
     configured = simulate_portfolio(
         cands, settings, cal, settings.scoring.min_score, settings.scoring.min_rr, start_equity
@@ -366,21 +515,29 @@ def main() -> None:
     )
     out = args.out or Path("reports") / f"{datetime.now(UTC):%Y%m%d-%H%M}-{'-'.join(symbols)}"
     v = write_report(
-        out,
-        settings,
-        cal,
-        symbols,
-        first,
-        last,
-        cands,
-        configured,
-        wf,
-        args.demo,
-        per_symbol,
+        out, settings, cal, symbols, first, last, cands, configured, wf, args.demo, per_symbol,
         profile=args.overrides.stem if args.overrides else None,
-        coverage=coverage,
-    )
+        coverage={m.symbol: m.coverage for m in merged}, source=source,
+        unfilled=_unfilled(merged, ""),
+    )  # fmt: skip
     print(f"{v.label}: {v.explanation}\nreport: {out / 'README.md'}")
+
+
+def _instruments_json(path: Path, source: str) -> dict[str, Instrument]:
+    venue = Venue.BYBIT_LINEAR if source == data.BYBIT else Venue.BINANCE_USDM
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    return {
+        sym: Instrument(
+            sym,
+            venue,
+            AssetClass.CRYPTO_PERP,
+            Decimal(str(m["tick_size"])),
+            Decimal(str(m.get("lot_size", "0.001"))),
+            Decimal(str(m.get("min_notional", "5"))),
+        )
+        for sym, m in raw.items()
+        if m.get("tick_size")
+    }
 
 
 if __name__ == "__main__":

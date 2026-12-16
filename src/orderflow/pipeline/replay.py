@@ -48,6 +48,20 @@ from orderflow.pipeline.bars import (
 )
 
 
+def history_sessions(settings: Settings) -> int:
+    """Sessions of history the analysis keeps (everything older is pruned): a replay that
+    starts this many sessions early reaches exactly the state of one that started earlier."""
+    return (
+        max(
+            max(settings.scanner.lookback_sessions) + 1,
+            settings.scanner.atr_period_sessions,
+            settings.scanner.rvol_lookback_sessions,
+            settings.volume_nodes.naked_poc_lookback_sessions + 1,
+        )
+        + 2
+    )
+
+
 class HistoryBuilder:
     def __init__(self, instrument: Instrument, settings: Settings, calendar: SessionCalendar):
         self.instrument = instrument
@@ -72,15 +86,7 @@ class HistoryBuilder:
         self.session_bars: list[Bar] = []
         self.profiles: dict[date, VolumeProfile] = {}
         self.last_trade: Trade | None = None
-        self._keep_sessions = (
-            max(
-                max(settings.scanner.lookback_sessions) + 1,
-                settings.scanner.atr_period_sessions,
-                settings.scanner.rvol_lookback_sessions,
-                settings.volume_nodes.naked_poc_lookback_sessions + 1,
-            )
-            + 2
-        )
+        self._keep_sessions = history_sessions(settings)
 
     def _bucket_for(self, label: str) -> BucketFn:
         delta = parse_interval(label)
@@ -234,6 +240,8 @@ class ScanResult:
     exhaustion: ExhaustionResult | None = None
     gex: GexResult | None = None
     gex_note: str | None = None
+    # today's closed scanner.intraday_interval bars, oldest first (for entry confirmation)
+    today_bars: tuple[Bar, ...] = ()
 
 
 def scan_and_analyze(
@@ -301,9 +309,12 @@ def scan_and_analyze(
     )
     exhaustion = score_exhaustion(snap.footprint, settings.exhaustion, settings.footprint)
     gex_used, gex_note = _select_gex(inst.symbol, gex, snap.history.now, settings)
+    day_start = calendar.session_for(snap.history.now).start
+    now = snap.history.now
+    today_bars = tuple(b for b in snap.history.intraday if b.start >= day_start and b.end <= now)
     return ScanResult(
         candidate, context, None, levels, tuple(pocs), flow, absorption, exhaustion,
-        gex_used, gex_note,
+        gex_used, gex_note, today_bars,
     )  # fmt: skip
 
 

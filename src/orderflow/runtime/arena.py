@@ -55,6 +55,9 @@ STRATEGY_LABELS: dict[str, str] = {
     "deep_sweep_absorption": "Deep sweep + absorption (demo)",
     "buying_tail": "Buying tail (demo)",
     "quick_exit": "Quick exit (demo)",
+    "confirmed_turn": "Wait for the turn (demo)",
+    "trend_days": "Trend days only (demo)",
+    "deep_sweep_limit": "Deep sweep, limit entry (demo)",
 }
 
 

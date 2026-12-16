@@ -32,6 +32,7 @@ _REPORT_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*(/[a-z0-9_]+)?$")
 _ACCOUNT_RE = re.compile(r"^\d+(\.\d+)?(,\d+(\.\d+)?){2,3}$")
 ALL_STRATEGIES = "all"
 REPORT_IMAGES = ("equity.svg", "account.svg")
+SOURCES = ("binance", "bybit")  # trade data the workflow can replay
 
 
 class GitHubError(Exception):
@@ -87,6 +88,7 @@ class GitHubBacktests:
     async def start(
         self, symbols: list[str], days: int | None, start: str | None, end: str | None,
         profile: str, profiles: list[str], account: str | None = None,
+        source: str | None = None,
     ) -> dict[str, Any]:  # fmt: skip
         syms = [s.strip().upper() for s in symbols if s.strip()]
         if not syms or len(syms) > self.cfg.max_symbols:
@@ -119,6 +121,10 @@ class GitHubBacktests:
             if not _ACCOUNT_RE.match(account):
                 raise GitHubError("Bad account settings.")
             inputs["account"] = account
+        if source:
+            if source not in SOURCES:
+                raise GitHubError(f"Data source must be one of {', '.join(SOURCES)}.")
+            inputs["source"] = source
         await self._call(
             "POST", f"/actions/workflows/{self.cfg.workflow}/dispatches",
             json={"ref": self.cfg.ref, "inputs": inputs},
@@ -207,6 +213,30 @@ class GitHubUploads(GitHubBacktests):
             body["sha"] = existing.json().get("sha")
         r = await self._call("PUT", f"/contents/{path}", json=body)
         return str((r.json().get("content") or {}).get("html_url") or "")
+
+    async def start_demo_check(
+        self, path: str, symbols: list[str], first: date, last: date, strategies: list[str],
+        account: str | None,
+    ) -> dict[str, Any]:  # fmt: skip
+        """Replay the demo's coins and days on Bybit trades and compare with ``path`` (the
+        demo trades already uploaded to the diagnostics branch)."""
+        if not _UPLOAD_PATH_RE.match(path) or not path.startswith("reconcile/"):
+            raise GitHubError(f"Bad demo-trades path {path!r}.")
+        bad = [s for s in symbols if not _SYMBOL_RE.match(s)]
+        names = [n for n in strategies if re.match(r"^[a-z0-9_]+$", n)]
+        if bad or not symbols or not names:
+            raise GitHubError("Nothing to check (no coins or strategies).")
+        inputs = {
+            "symbols": ",".join(symbols), "start": first.isoformat(), "end": last.isoformat(),
+            "profile": ",".join(names), "source": "bybit", "reconcile": path,
+        }  # fmt: skip
+        if account and _ACCOUNT_RE.match(account):
+            inputs["account"] = account
+        await self._call(
+            "POST", f"/actions/workflows/{self.cfg.workflow}/dispatches",
+            json={"ref": self.cfg.ref, "inputs": inputs},
+        )  # fmt: skip
+        return {"started": True, "inputs": inputs}
 
 
 _BRANCH_RE = re.compile(r"^[A-Za-z0-9_.-]{1,60}$")
