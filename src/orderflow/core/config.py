@@ -177,7 +177,15 @@ class AccountSettings(_Strict):
     quote_currency: str
 
 
+class SizingMode(str, Enum):
+    RISK_PCT = "risk_pct"  # lose risk_per_trade_pct of equity if the stop is hit
+    FIXED_NOTIONAL = "fixed_notional"  # order value between fixed_notional_min/max_usd
+
+
 class RiskSettings(_Strict):
+    sizing: SizingMode = SizingMode.RISK_PCT
+    fixed_notional_min_usd: Positive = 5.0  # order value for a setup at the strategy's min score
+    fixed_notional_max_usd: Positive = 10.0  # order value for a perfect score (1.0)
     risk_per_trade_pct: Positive
     risk_per_trade_ceiling_pct: Positive
     max_daily_loss_pct: Positive
@@ -199,6 +207,8 @@ class RiskSettings(_Strict):
             )
         if self.risk_per_trade_ceiling_pct > 100 or self.max_daily_loss_pct > 100:
             raise ValueError("percentages must be <= 100")
+        if self.fixed_notional_min_usd > self.fixed_notional_max_usd:
+            raise ValueError("fixed_notional_min_usd must not exceed fixed_notional_max_usd")
         return self
 
 

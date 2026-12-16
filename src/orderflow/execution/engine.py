@@ -187,7 +187,10 @@ class ExecutionEngine:
             news=self.news, risk=eff.risk, last_stop_out=self._last_stop_out,
             last_close_ts=self._last_close_ts,
         )  # fmt: skip
-        size = size_position(equity, signal.entry, signal.risk, inst, eff.risk, eff.execution)
+        size = size_position(
+            equity, signal.entry, signal.risk, inst, eff.risk, eff.execution,
+            score=signal.score, min_score=eff.scoring.min_score,
+        )  # fmt: skip
         if size.risk_amount == ZERO:
             reasons.append(size.reason or "could not size position")
         if reasons:

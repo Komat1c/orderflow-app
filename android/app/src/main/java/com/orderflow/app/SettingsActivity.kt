@@ -48,6 +48,9 @@ class SettingsActivity : Activity() {
     private lateinit var themeSystem: RadioButton
     private lateinit var themeLight: RadioButton
     private lateinit var scanAll: Switch
+    private lateinit var fixedSize: Switch
+    private lateinit var sizeMin: EditText
+    private lateinit var sizeMax: EditText
     private lateinit var strategy: Spinner
     private lateinit var multiLive: Switch
     private lateinit var fastStart: Switch
@@ -161,6 +164,22 @@ class SettingsActivity : Activity() {
         group.check(if (Prefs.isBybit(this)) bybit.id else binance.id)
         col.addView(group)
         scanAll = switch("Bybit: scan ALL USDT perpetuals (best 6 analysed live)", Prefs.flag(this, "scan_all", true))
+
+        label("Order size")
+        fixedSize = switch("Fixed order value per trade (instead of 0.5% risk)", Prefs.flag(this, "fixed_size", true))
+        sizeMin = field("Smallest order, USD", Prefs.get(this, "size_min", Prefs.DEFAULT_SIZE_MIN)).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+        }
+        sizeMax = field("Largest order, USD", Prefs.get(this, "size_max", Prefs.DEFAULT_SIZE_MAX)).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+        }
+        label(
+            "Each order is worth between these amounts: the smallest for a setup that just " +
+            "qualifies, the largest for the best setups. A stop-out loses only part of it. " +
+            "Never below the exchange minimum (5 USDT on Bybit). Off = size each trade so a " +
+            "stop-out loses 0.5% of the account.",
+            small = true,
+        )
 
         label("Lead strategy (priority tie-breaker)")
         strategyNames = Prefs.strategies(this).let { all ->
@@ -356,6 +375,10 @@ class SettingsActivity : Activity() {
     }
 
     private fun save() {
+        if (fixedSize.isChecked && Prefs.parseSizeRange(sizeMin.text.toString(), sizeMax.text.toString()) == null) {
+            Toast.makeText(this, "Order size: enter two amounts, smallest first (e.g. 5 and 10)", Toast.LENGTH_LONG).show()
+            return
+        }
         val wantsLive = live.isChecked && !demo.isChecked
         val onBybit = bybit.isChecked
         val missingKeys = if (onBybit) bybitKey.text.isBlank() || bybitSecret.text.isBlank()
@@ -407,6 +430,9 @@ class SettingsActivity : Activity() {
             "demo" to demo.isChecked,
             "venue" to if (bybit.isChecked) "bybit_linear" else "binance_usdm",
             "scan_all" to scanAll.isChecked,
+            "fixed_size" to fixedSize.isChecked,
+            "size_min" to sizeMin.text.toString().trim(),
+            "size_max" to sizeMax.text.toString().trim(),
             "bybit_key" to bybitKey.text.toString(),
             "bybit_secret" to bybitSecret.text.toString(),
             "binance_key" to key.text.toString(),

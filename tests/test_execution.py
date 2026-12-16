@@ -483,3 +483,67 @@ def test_news_calendar(tmp_path: Path) -> None:
         load_news_calendar(
             NewsSettings(calendar_path=str(p), default_before_minutes=1, default_after_minutes=1)
         )
+
+
+# --- fixed order-value sizing ($5-10 per trade, scaled by setup quality) ----------------------
+
+
+def _cheap() -> Instrument:
+    from orderflow.core.models import AssetClass, Venue
+
+    return Instrument(
+        "XUSDT", Venue.BYBIT_LINEAR, AssetClass.CRYPTO_PERP, D("0.01"), D("0.01"), D(5)
+    )
+
+
+def test_fixed_notional_target_scales_with_score() -> None:
+    from orderflow.core.config import SizingMode
+    from orderflow.execution.risk import fixed_notional_target
+
+    r = BASE.risk.model_copy(update={"sizing": SizingMode.FIXED_NOTIONAL})
+    assert fixed_notional_target(r, 0.6, 0.6) == D(5)  # just qualifies
+    assert fixed_notional_target(r, 1.0, 0.6) == D(10)  # perfect setup
+    assert fixed_notional_target(r, 0.8, 0.6) == D("7.5")
+    assert fixed_notional_target(r, None, 0.6) == D(5)
+    assert fixed_notional_target(r, 0.3, 0.6) == D(5)  # never below the minimum
+
+
+def test_fixed_notional_sizing() -> None:
+    from orderflow.core.config import SizingMode
+
+    r = BASE.risk.model_copy(update={"sizing": SizingMode.FIXED_NOTIONAL})
+    ex = BASE.execution
+    res = size_position(D(82), D(100), D(2), _cheap(), r, ex, score=0.8, min_score=0.6)
+    assert res.qty == D("0.07") and res.notional == D("7.00")  # $7.50 target, rounded down
+    assert res.risk_amount == D("0.14")  # a stop-out loses a small part of the order
+    low = size_position(D(82), D(100), D(2), _cheap(), r, ex, score=0.6, min_score=0.6)
+    assert low.notional == D("5.00")
+    # One lot costs more than the maximum: refused, with the reason.
+    big = size_position(D(82), D(100000), D(500), btc_like(), r, ex, score=1.0, min_score=0.6)
+    assert big.risk_amount == 0 and "above the 10.00 maximum" in (big.reason or "")
+
+
+def btc_like() -> Instrument:
+    from orderflow.core.models import AssetClass, Venue
+
+    return Instrument(
+        "BTCUSDT", Venue.BYBIT_LINEAR, AssetClass.CRYPTO_PERP, D("0.1"), D("0.001"), D(5)
+    )
+
+
+def test_fixed_notional_range_must_be_ordered() -> None:
+    from orderflow.core.config import RiskSettings, ValidationError
+
+    raw = {**BASE.risk.model_dump(), "fixed_notional_min_usd": 10, "fixed_notional_max_usd": 5}
+    with pytest.raises(ValidationError, match="must not exceed"):
+        RiskSettings.model_validate(raw)
+
+
+async def test_engine_uses_fixed_order_value(btc: Instrument) -> None:
+    from orderflow.core.config import SizingMode
+
+    s = settings(risk={"sizing": SizingMode.FIXED_NOTIONAL, "fixed_notional_max_usd": 1000})
+    h = Harness(btc, s)
+    trade, reasons = await h.engine.submit(signal())
+    assert trade is not None and not reasons
+    assert D(5) <= trade.planned_qty * D(100000) <= D(1000)

@@ -43,6 +43,21 @@ object Prefs {
     fun get(ctx: Context, key: String, default: String = ""): String = sp(ctx).getString(key, default) ?: default
     fun flag(ctx: Context, key: String, default: Boolean): Boolean = sp(ctx).getBoolean(key, default)
 
+    const val DEFAULT_SIZE_MIN = "5"
+    const val DEFAULT_SIZE_MAX = "10"
+    private const val SIZE_LIMIT = 100_000.0
+
+    /** Order-value range in USD for fixed sizing, validated; null when invalid. */
+    fun parseSizeRange(min: String, max: String): Pair<Double, Double>? {
+        val lo = min.trim().toDoubleOrNull() ?: return null
+        val hi = max.trim().toDoubleOrNull() ?: return null
+        return if (lo > 0 && hi >= lo && hi <= SIZE_LIMIT) lo to hi else null
+    }
+
+    fun sizeRange(ctx: Context): Pair<Double, Double> =
+        parseSizeRange(get(ctx, "size_min", DEFAULT_SIZE_MIN), get(ctx, "size_max", DEFAULT_SIZE_MAX))
+            ?: (DEFAULT_SIZE_MIN.toDouble() to DEFAULT_SIZE_MAX.toDouble())
+
     fun save(ctx: Context, values: Map<String, Any>) {
         val e = sp(ctx).edit()
         for ((k, v) in values) {
@@ -178,6 +193,12 @@ object Prefs {
             appendLine("# Written by the app's settings screen. Edits here are overwritten.")
             appendLine("app: {mode: ${if (isLive(ctx)) "live" else "paper"}}")
             appendLine("execution: {binance: {use_testnet: $testnet}, bybit: {use_testnet: $testnet, use_demo_trading: $bybitDemo}}")
+            val (sizeMin, sizeMax) = sizeRange(ctx)
+            if (flag(ctx, "fixed_size", true)) {
+                appendLine("risk: {sizing: fixed_notional, fixed_notional_min_usd: $sizeMin, fixed_notional_max_usd: $sizeMax}")
+            } else {
+                appendLine("risk: {sizing: risk_pct}")
+            }
             appendLine("runtime:")
             appendLine("  venue: $venue")
             appendLine("  require_approval: ${flag(ctx, "approval", false)}")

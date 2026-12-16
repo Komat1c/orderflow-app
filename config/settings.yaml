@@ -63,7 +63,15 @@ account:
   quote_currency: USDT
 
 risk:
-  risk_per_trade_pct: 0.5
+  # How big each order is:
+  #   fixed_notional = order value between the two amounts below, scaled by setup quality
+  #                    (a setup just at the strategy's min score gets the minimum, score 1.0
+  #                    gets the maximum). The loss if stopped is a small part of that.
+  #   risk_pct       = size so that hitting the stop loses risk_per_trade_pct of equity.
+  sizing: risk_pct                  # the app sets fixed_notional from its Settings screen
+  fixed_notional_min_usd: 5
+  fixed_notional_max_usd: 10
+  risk_per_trade_pct: 0.5           # used when sizing is risk_pct
   risk_per_trade_ceiling_pct: 2.0   # config is rejected if risk_per_trade_pct exceeds this
   max_daily_loss_pct: 2.0
   max_open_trades: 3

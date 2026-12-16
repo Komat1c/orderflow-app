@@ -28,12 +28,12 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from decimal import ROUND_FLOOR, Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from pathlib import Path
 
 import yaml
 
-from orderflow.core.config import ExecutionSettings, NewsSettings, RiskSettings
+from orderflow.core.config import ExecutionSettings, NewsSettings, RiskSettings, SizingMode
 from orderflow.core.models import ZERO, Instrument
 
 _HUNDRED = Decimal(100)
@@ -99,6 +99,40 @@ def floor_to_lot(qty: Decimal, lot: Decimal) -> Decimal:
     return (qty / lot).to_integral_value(rounding=ROUND_FLOOR) * lot
 
 
+def ceil_to_lot(qty: Decimal, lot: Decimal) -> Decimal:
+    return (qty / lot).to_integral_value(rounding=ROUND_CEILING) * lot
+
+
+def fixed_notional_target(risk: RiskSettings, score: float | None, min_score: float) -> Decimal:
+    """Order value for ``fixed_notional`` sizing: the minimum for a setup that just clears
+    the strategy's ``min_score``, rising linearly to the maximum at a score of 1.0."""
+    lo, hi = Decimal(str(risk.fixed_notional_min_usd)), Decimal(str(risk.fixed_notional_max_usd))
+    if score is None or min_score >= 1:
+        return lo
+    frac = min(1.0, max(0.0, (score - min_score) / (1 - min_score)))
+    return lo + (hi - lo) * Decimal(str(round(frac, 4)))
+
+
+def _size_fixed_notional(
+    entry: Decimal, risk_per_unit: Decimal, instrument: Instrument, risk: RiskSettings,
+    target: Decimal,
+) -> SizeResult:  # fmt: skip
+    hi = Decimal(str(risk.fixed_notional_max_usd))
+    floor_value = max(Decimal(str(risk.fixed_notional_min_usd)), instrument.min_notional)
+    qty = floor_to_lot(target / entry, instrument.lot_size)
+    if qty * entry < floor_value:  # rounding down fell under the minimum: round up instead
+        qty = ceil_to_lot(floor_value / entry, instrument.lot_size)
+    notional = qty * entry
+    if notional > hi:
+        return SizeResult(
+            qty, notional, ZERO,
+            f"one order of {instrument.symbol} costs at least {notional:.2f} "
+            f"(lot {instrument.lot_size}, exchange minimum {instrument.min_notional}), "
+            f"above the {hi:.2f} maximum",
+        )  # fmt: skip
+    return SizeResult(qty, notional, qty * risk_per_unit, f"order value {notional:.2f}")
+
+
 def size_position(
     equity: Decimal,
     entry: Decimal,
@@ -106,14 +140,27 @@ def size_position(
     instrument: Instrument,
     risk: RiskSettings,
     execution: ExecutionSettings,
+    score: float | None = None,
+    min_score: float = 0.0,
 ) -> SizeResult:
     if equity <= ZERO:
         return SizeResult(ZERO, ZERO, ZERO, "no equity")
     if risk_per_unit <= ZERO:
         return SizeResult(ZERO, ZERO, ZERO, "risk per unit must be positive")
+    cap = floor_to_lot(equity * Decimal(str(execution.max_leverage)) / entry, instrument.lot_size)
+    if risk.sizing is SizingMode.FIXED_NOTIONAL:
+        res = _size_fixed_notional(
+            entry, risk_per_unit, instrument, risk, fixed_notional_target(risk, score, min_score)
+        )
+        if res.risk_amount > ZERO and res.qty > cap:
+            return SizeResult(
+                res.qty, res.notional, ZERO,
+                f"order value {res.notional:.2f} needs more than {execution.max_leverage}x "
+                f"leverage on equity {equity:.2f}",
+            )  # fmt: skip
+        return res
     budget = equity * Decimal(str(risk.risk_per_trade_pct)) / _HUNDRED
     qty = floor_to_lot(budget / risk_per_unit, instrument.lot_size)
-    cap = floor_to_lot(equity * Decimal(str(execution.max_leverage)) / entry, instrument.lot_size)
     note = None
     if qty > cap:
         qty, note = cap, f"capped by max leverage {execution.max_leverage}x"
