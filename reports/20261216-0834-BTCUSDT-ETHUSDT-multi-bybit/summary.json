@@ -1,0 +1,94 @@
+{
+  "symbols": [
+    "BTCUSDT",
+    "ETHUSDT"
+  ],
+  "first": "2024-01-01",
+  "last": "2024-12-31",
+  "source": "bybit",
+  "strategies": [
+    {
+      "name": "confirmed_turn",
+      "verdict": "NO EDGE OUT OF SAMPLE",
+      "oos_trades": 72,
+      "expectancy_r": -0.2400025856085445,
+      "ci95": [
+        -0.47847741507691055,
+        0.021693614020533634
+      ],
+      "ci_corrected": [
+        -0.5325879354825678,
+        0.07973753302448422
+      ],
+      "edge_after_correction": false
+    },
+    {
+      "name": "deep_sweep",
+      "verdict": "NO EDGE OUT OF SAMPLE",
+      "oos_trades": 73,
+      "expectancy_r": -0.2981249907712668,
+      "ci95": [
+        -0.533526269101431,
+        -0.0639363075232103
+      ],
+      "ci_corrected": [
+        -0.5905452966914084,
+        0.024107014347247626
+      ],
+      "edge_after_correction": false
+    },
+    {
+      "name": "deep_sweep_limit",
+      "verdict": "NO EDGE OUT OF SAMPLE",
+      "oos_trades": 76,
+      "expectancy_r": -0.30647990764704125,
+      "ci95": [
+        -0.5361941346887433,
+        -0.0662701112149998
+      ],
+      "ci_corrected": [
+        -0.5921852532707466,
+        0.006607937674672499
+      ],
+      "edge_after_correction": false
+    },
+    {
+      "name": "trend_days",
+      "verdict": "NOT ENOUGH EVIDENCE",
+      "oos_trades": 9,
+      "expectancy_r": 0.12320129493332299,
+      "ci95": [
+        -0.6194197713856621,
+        0.9429165034717144
+      ],
+      "ci_corrected": [
+        -0.804072727692051,
+        1.1628271412759323
+      ],
+      "edge_after_correction": false
+    }
+  ],
+  "account": {
+    "stats": {
+      "Trades": 90,
+      "Win rate": "32%",
+      "Avg win (R)": "1.10",
+      "Avg loss (R)": "-1.00",
+      "Expectancy (R)": "-0.322",
+      "Profit factor": "0.51",
+      "Net P&L": "-3,398.96",
+      "Return": "-13.6%",
+      "Max drawdown": "15.0%",
+      "Sharpe": "-2.48",
+      "Sortino": "-2.85",
+      "Avg hold (h)": "12.1"
+    },
+    "skipped": {
+      "cooldown after a stop-out": 237,
+      "already in a trade on the symbol": 1774,
+      "daily loss limit": 20,
+      "max trades per day": 67
+    }
+  },
+  "headline": "None of the 4 strategies shows an edge after correcting for 4 tests."
+}

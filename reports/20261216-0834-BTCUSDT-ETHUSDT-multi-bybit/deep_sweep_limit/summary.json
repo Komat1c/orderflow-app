@@ -1,0 +1,93 @@
+{
+  "symbols": [
+    "BTCUSDT",
+    "ETHUSDT"
+  ],
+  "source": "bybit",
+  "first": "2024-01-01",
+  "last": "2024-12-31",
+  "verdict": "NO EDGE OUT OF SAMPLE",
+  "configured": {
+    "Trades": 76,
+    "Win rate": "33%",
+    "Avg win (R)": "1.10",
+    "Avg loss (R)": "-0.99",
+    "Expectancy (R)": "-0.306",
+    "Profit factor": "0.53",
+    "Net P&L": "-2,775.34",
+    "Return": "-11.1%",
+    "Max drawdown": "13.1%",
+    "Sharpe": "-2.20",
+    "Sortino": "-2.52",
+    "Avg hold (h)": "10.9"
+  },
+  "oos": {
+    "Trades": 76,
+    "Win rate": "33%",
+    "Avg win (R)": "1.10",
+    "Avg loss (R)": "-0.99",
+    "Expectancy (R)": "-0.306",
+    "Profit factor": "0.53",
+    "Net P&L": "-2,775.34",
+    "Return": "-11.1%",
+    "Max drawdown": "13.1%",
+    "Sharpe": "-2.20",
+    "Sortino": "-2.52",
+    "Avg hold (h)": "10.9"
+  },
+  "oos_ci": [
+    -0.5361941346887433,
+    -0.0662701112149998
+  ],
+  "folds": [
+    {
+      "Fold": 0,
+      "Train from": "2024-01-01",
+      "Test": "2024-01-01 \u2192 2024-04-01",
+      "Chosen score / R:R": "0.3 / 1.0",
+      "How": "fixed in advance",
+      "Train exp. (R)": "n/a",
+      "Train trades": 0,
+      "Test trades": 14,
+      "Test exp. (R)": "-0.861"
+    },
+    {
+      "Fold": 1,
+      "Train from": "2024-01-01",
+      "Test": "2024-04-01 \u2192 2024-07-02",
+      "Chosen score / R:R": "0.3 / 1.0",
+      "How": "fixed in advance",
+      "Train exp. (R)": "n/a",
+      "Train trades": 0,
+      "Test trades": 21,
+      "Test exp. (R)": "-0.246"
+    },
+    {
+      "Fold": 2,
+      "Train from": "2024-01-01",
+      "Test": "2024-07-02 \u2192 2024-10-01",
+      "Chosen score / R:R": "0.3 / 1.0",
+      "How": "fixed in advance",
+      "Train exp. (R)": "n/a",
+      "Train trades": 0,
+      "Test trades": 18,
+      "Test exp. (R)": "-0.329"
+    },
+    {
+      "Fold": 3,
+      "Train from": "2024-01-01",
+      "Test": "2024-10-01 \u2192 2024-12-31",
+      "Chosen score / R:R": "0.3 / 1.0",
+      "How": "fixed in advance",
+      "Train exp. (R)": "n/a",
+      "Train trades": 0,
+      "Test trades": 23,
+      "Test exp. (R)": "-0.007"
+    }
+  ],
+  "in_sample_best": [
+    0.3,
+    1.0
+  ],
+  "candidates": 1744
+}
