@@ -131,7 +131,8 @@ class BinanceFuturesBroker(Broker):
         self._recv = b.recv_window_ms
         self._keepalive_s = b.listen_key_keepalive_min * 60
         self._http = client or httpx.AsyncClient(base_url=self.rest, timeout=10.0)
-        log.warning("LIVE broker on %s", "TESTNET" if b.use_testnet else "PRODUCTION")
+        log.log(logging.INFO if b.use_testnet else logging.WARNING,
+                "LIVE broker on %s", "TESTNET" if b.use_testnet else "PRODUCTION")
 
     # ---- HTTP -------------------------------------------------------------------------
 

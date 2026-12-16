@@ -107,11 +107,37 @@ def _result(resp: httpx.Response) -> Any:
     return body["result"]
 
 
-async def fetch_all_instruments(
-    client: httpx.AsyncClient, quote_coin: str = "USDT"
-) -> list[Instrument]:
-    """Every *trading* linear perpetual settled in ``quote_coin`` (paged, 1000 per page)."""
-    out: list[Instrument] = []
+def is_crypto_contract(info: dict[str, Any]) -> bool:
+    """Bybit marks TradFi perpetuals (stock, etf, commodity, forex, ...) with a symbolType;
+    crypto contracts have an empty one."""
+    return not str(info.get("symbolType") or "").strip()
+
+
+def fee_above(info: dict[str, Any], max_taker_fee_rate: float | None) -> bool:
+    if max_taker_fee_rate is None:
+        return False
+    try:
+        fee = float(info.get("takerFeeRate") or 0)
+    except (TypeError, ValueError):
+        return False
+    return fee > max_taker_fee_rate
+
+
+async def fetch_instruments_split(
+    client: httpx.AsyncClient,
+    quote_coin: str = "USDT",
+    *,
+    crypto_only: bool = True,
+    max_taker_fee_rate: float | None = None,
+) -> tuple[list[Instrument], list[Instrument]]:
+    """(contracts the screener may trade, every trading contract), both linear perpetuals
+    settled in ``quote_coin`` (paged, 1000 per page). ``crypto_only`` keeps TradFi perpetuals
+    (stocks, ETFs, commodities, FX) out of the first list; ``max_taker_fee_rate`` keeps
+    expensive contracts out of it. Every contract stays in the second list so positions that
+    are already open on any of them can still be managed."""
+    ok: list[Instrument] = []
+    every: list[Instrument] = []
+    skipped: list[str] = []
     cursor = ""
     while True:
         params: dict[str, Any] = {"category": "linear", "limit": 1000}
@@ -124,10 +150,27 @@ async def fetch_all_instruments(
                 and info.get("contractType") == "LinearPerpetual"
                 and info.get("quoteCoin") == quote_coin
             ):
-                out.append(parse_instrument(info))
+                inst = parse_instrument(info)
+                every.append(inst)
+                if (crypto_only and not is_crypto_contract(info)) or fee_above(
+                    info, max_taker_fee_rate
+                ):
+                    skipped.append(inst.symbol)
+                else:
+                    ok.append(inst)
         cursor = res.get("nextPageCursor") or ""
         if not cursor:
-            return out
+            if skipped:
+                log.info("screener skips %d non-crypto or high-fee contracts (e.g. %s)",
+                         len(skipped), ", ".join(skipped[:8]))  # fmt: skip
+            return ok, every
+
+
+async def fetch_all_instruments(
+    client: httpx.AsyncClient, quote_coin: str = "USDT"
+) -> list[Instrument]:
+    """Every *trading* linear perpetual settled in ``quote_coin`` (paged, 1000 per page)."""
+    return (await fetch_instruments_split(client, quote_coin, crypto_only=False))[1]
 
 
 async def fetch_tickers(client: httpx.AsyncClient) -> dict[str, dict[str, Any]]:

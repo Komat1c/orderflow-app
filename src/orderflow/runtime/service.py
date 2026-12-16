@@ -622,7 +622,7 @@ class Runtime:
             try:
                 async with self.feed.client() as client:
                     self.universe = await screen(
-                        client, self.feed.all_instruments, self.s, self.cal, self.now()
+                        client, self.feed.screenable_instruments, self.s, self.cal, self.now()
                     )
                 await self._apply_shortlist(self.universe.shortlist)
             except Exception as exc:  # noqa: BLE001 - screening is best effort

@@ -680,6 +680,6 @@ async def serve(rt: Runtime) -> None:
         api.handle, rt.s.runtime.api_host, rt.s.runtime.api_port, reuse_address=True
     )
     url = f"http://{rt.s.runtime.api_host}:{rt.s.runtime.api_port}/#token={token}"
-    log.warning("dashboard: %s", url)
+    log.info("dashboard: %s", url)
     async with server:
         await server.serve_forever()

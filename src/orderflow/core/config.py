@@ -654,6 +654,11 @@ class ScreenerSettings(_Strict):
     drop_after_minutes: Annotated[int, Field(ge=0)]
     request_concurrency: Annotated[int, Field(ge=1, le=20)]
     quote_coin: str
+    # Bybit also lists TradFi perpetuals (stocks, ETFs, commodities, FX) as USDT contracts.
+    # The order-flow logic, sessions and cost model assume crypto, so only crypto contracts
+    # (empty symbolType) are traded, and none whose taker fee is above the cap.
+    crypto_only: bool = True
+    max_taker_fee_rate: Annotated[float, Field(gt=0)] = 0.001
 
 
 class RuntimeSettings(_Strict):

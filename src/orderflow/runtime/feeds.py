@@ -66,6 +66,7 @@ class BybitFeed(Feed):
         self.books = self.adapter.books
         self._offline = offline
         self.all_instruments: dict[str, Instrument] = {}
+        self.screenable_instruments: dict[str, Instrument] = {}
         self._on_trade: TradeFn | None = None
         self._buffers: dict[str, list[Trade]] = {}
         self.extra_symbols: set[str] = set()
@@ -80,15 +81,21 @@ class BybitFeed(Feed):
         )
 
     async def load_instruments(self) -> dict[str, Instrument]:
-        from orderflow.adapters.bybit import fetch_all_instruments
+        from orderflow.adapters.bybit import fetch_instruments_split
 
         try:
             async with self.client() as c:
-                found = await fetch_all_instruments(c, self.s.screener.quote_coin)
-            self.all_instruments = {i.symbol: i for i in found}
+                sc = self.s.screener
+                ok, every = await fetch_instruments_split(
+                    c, sc.quote_coin, crypto_only=sc.crypto_only,
+                    max_taker_fee_rate=sc.max_taker_fee_rate,
+                )  # fmt: skip
+            self.all_instruments = {i.symbol: i for i in every}  # open trades on any of them
+            self.screenable_instruments = {i.symbol: i for i in ok}  # new trades: crypto only
         except (httpx.HTTPError, ValueError) as exc:
             log.warning("Bybit instruments failed (%s); using offline metadata", exc)
             self.all_instruments = dict(self._offline)
+            self.screenable_instruments = dict(self._offline)
         return {s: self.all_instruments[s] for s in self.pinned if s in self.all_instruments}
 
     async def _trade_in(self, t: Trade) -> None:

@@ -522,7 +522,8 @@ async function loadLastBacktest() {
 // ---------------------------------------------------------------- universe & events
 function renderUniverse(u) {
   if (!u || !u.enabled) { $("universe").innerHTML = `<p class="muted">Universe screening is off (Bybit only).</p>`; return; }
-  const head = `<p class="muted">${esc(u.screened)} screened · deep: ${u.deep.map(esc).join(", ") || "–"}</p>`;
+  const screened = u.ts ? `${esc(u.screened)} screened` : "first screen runs once the warm-up finishes";
+  const head = `<p class="muted">${screened} · deep: ${u.deep.map(esc).join(", ") || "–"}</p>`;
   $("universe").innerHTML = head + (u.rows || []).slice(0, 20).map((r) => `<div class="item">
     <div class="top"><span class="sym">${esc(r.symbol)}</span><span class="num">${num(r.distance_atr)} ATR</span></div>
     <div class="sub">${esc(r.window)}D low ${px(r.low)} · last ${px(r.price)} · 24h $${num(r.turnover_m, 0)}M${r.deep ? " · <b>deep</b>" : ""}</div>

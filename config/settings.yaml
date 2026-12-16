@@ -347,6 +347,8 @@ screener:
   drop_after_minutes: 45              # unsubscribe a symbol this long after it leaves the shortlist
   request_concurrency: 5              # parallel REST requests while screening
   quote_coin: USDT
+  crypto_only: true                   # skip Bybit TradFi perps (stocks, ETFs, gold, FX): not crypto order flow
+  max_taker_fee_rate: 0.001           # skip contracts whose taker fee is above 0.1% (TradFi perps charge ~0.24%)
 
 # ---------------------------------------------------------------- module 10: backtest
 backtest:

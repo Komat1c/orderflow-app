@@ -176,7 +176,9 @@ class BybitBroker(Broker):
         # exchange orderId -> its orderLinkId ('' = none; None = order no longer retrievable)
         self._link_ids: dict[str, str | None] = {}
         env_label = "DEMO TRADING" if self._cfg.use_demo_trading else ("TESTNET" if self._cfg.use_testnet else "PRODUCTION")
-        log.warning("LIVE Bybit broker on %s", env_label)
+        # Real money is worth a warning in the error list; demo/testnet is just information.
+        level = logging.INFO if self._cfg.use_demo_trading or self._cfg.use_testnet else logging.WARNING
+        log.log(level, "LIVE Bybit broker on %s", env_label)
 
     # ---- HTTP -------------------------------------------------------------------------
 

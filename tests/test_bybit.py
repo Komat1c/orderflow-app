@@ -380,6 +380,31 @@ async def test_fetch_all_instruments_pages_and_filters() -> None:
     )
 
 
+async def test_tradfi_and_high_fee_contracts_are_not_screened() -> None:
+    """Bybit lists stock/ETF/commodity perpetuals as USDT contracts (e.g. SNDKUSDT, Sandisk
+    stock; SNXXUSDT, a 2x SNDK ETF at ~0.24% taker fee). New trades: crypto only; contracts
+    already traded stay known so open positions can be managed."""
+    fake = FakeBybit()
+    rows = [
+        {**instrument_info("BTCUSDT"), "symbolType": ""},
+        {**instrument_info("SNDKUSDT"), "symbolType": "stock"},
+        {**instrument_info("SNXXUSDT"), "symbolType": "etf", "takerFeeRate": "0.0024"},
+        {**instrument_info("XAUUSDT"), "symbolType": "commodity"},
+        {**instrument_info("PRICYUSDT"), "symbolType": "", "takerFeeRate": "0.002"},
+        instrument_info("SOLUSDT"),  # older listings may omit symbolType: crypto
+    ]
+    fake.results[("GET", bb.INSTRUMENTS_PATH)] = lambda call: ok(
+        {"list": rows, "nextPageCursor": ""}
+    )
+    async with httpx.AsyncClient(
+        base_url="https://x", transport=httpx.MockTransport(fake.handler)
+    ) as c:
+        screenable, every = await bb.fetch_instruments_split(c, max_taker_fee_rate=0.001)
+        everything = await bb.fetch_all_instruments(c)
+    assert [i.symbol for i in screenable] == ["BTCUSDT", "SOLUSDT"]
+    assert len(every) == len(everything) == 6
+
+
 async def test_fetch_klines_pages_backwards() -> None:
     fake = FakeBybit()
     start = datetime(2026, 12, 1, tzinfo=UTC)
