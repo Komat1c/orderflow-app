@@ -686,6 +686,17 @@ class RuntimeSettings(_Strict):
     arena_starting_balance: Positive = 10000.0
 
 
+class RecordingSettings(BaseModel):
+    """Record order-book icebergs and options GEX for future backtests (runtime.recorder)."""
+
+    enabled: bool = True
+    dir: str = "recordings"
+    upload: bool = True  # upload complete days to GitHub (needs Contents: read and write)
+    branch: str = "recordings"
+    upload_interval_s: Positive = 3600.0
+    keep_days: Annotated[int, Field(ge=1)] = 14  # local copies kept after upload
+
+
 class DiagnosticsSettings(BaseModel):
     """Error log and exportable diagnostics (orderflow.runtime.diagnostics)."""
 
@@ -750,6 +761,8 @@ class BacktestSettings(_Strict):
     # uptrends). Fees are charged on the real price.
     mirror_short: bool = False
     mirror_multiplier: Annotated[float, Field(gt=1.0)] = 2.0
+    # Icebergs and GEX recorded by the app (the 'recordings' branch, see runtime.recorder).
+    recordings_dir: str = "data/recordings"
 
     @model_validator(mode="after")
     def _grid(self) -> BacktestSettings:
@@ -793,6 +806,7 @@ class Settings(_Strict):
     alerts: AlertSettings
     github: GitHubSettings = GitHubSettings()
     diagnostics: DiagnosticsSettings = DiagnosticsSettings()
+    recording: RecordingSettings = RecordingSettings()
 
     @model_validator(mode="after")
     def _bars_available(self) -> Settings:

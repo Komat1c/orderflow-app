@@ -108,7 +108,20 @@ def strategy_settings(
 RunArgs = tuple[str, str | None, Instrument, str, str, bool, bool, list[str] | None]
 
 
-def _run_symbol(args: RunArgs) -> dict[str, list[Candidate]]:
+Coverage = dict[str, int]  # recorded days: iceberg_days, gex_days, days
+
+
+def gex_currency_for(settings: Settings, symbol: str) -> str | None:
+    """The options currency the app records GEX under for ``symbol`` (as Runtime does)."""
+    cur = settings.gex.symbols.get(symbol)
+    if cur:
+        return cur
+    if symbol == "SOLUSDT" and getattr(settings.gex, "include_sol_on_bybit", True):
+        return "SOL"
+    return None
+
+
+def _run_symbol(args: RunArgs) -> tuple[dict[str, list[Candidate]], Coverage]:
     config, overrides, inst, first_s, last_s, download, demo, names = args
     strategies = strategy_settings(config, overrides, names)
     settings = next(iter(strategies.values()))  # data, sessions and analysis are shared
@@ -146,7 +159,23 @@ def _run_symbol(args: RunArgs) -> dict[str, list[Candidate]]:
         log.info("%s: SHORT test on mirrored data (M = %s)", inst.symbol, m)
         trades = data.mirror_trades(itertools.chain([first_trade], it), m)
         mirror = float(m)
-    return simulate_strategies(strategies, inst, trades, evaluate_from, mirror=mirror)
+    rec_root = Path(settings.backtest.recordings_dir)
+    recordings = None
+    cov: Coverage = {"iceberg_days": 0, "gex_days": 0, "days": (last - first).days + 1}
+    if not mirror and not demo and rec_root.is_dir():  # recordings are of the real market
+        recordings = data.load_recordings(
+            rec_root, inst.symbol, gex_currency_for(settings, inst.symbol), first, last
+        )
+        cov["iceberg_days"], cov["gex_days"] = (
+            len(recordings.iceberg_days),
+            len(recordings.gex_days),
+        )
+        log.info("%s: recordings for %d iceberg / %d GEX days", inst.symbol,
+                 cov["iceberg_days"], cov["gex_days"])  # fmt: skip
+    out = simulate_strategies(
+        strategies, inst, trades, evaluate_from, mirror=mirror, recordings=recordings
+    )
+    return out, cov
 
 
 def demo_trades(inst: Instrument, cal: SessionCalendar, first: date, last: date) -> Iterator[Trade]:
@@ -207,6 +236,7 @@ def run_many(
     args: argparse.Namespace, settings: Settings, cal: SessionCalendar, symbols: list[str],
     first: date, last: date, insts: dict[str, Instrument],
     results: list[dict[str, list[Candidate]]], names: list[str],
+    coverage: dict[str, Coverage] | None = None,
 ) -> None:  # fmt: skip
     """One replay, many strategies: a full report per strategy, a ranking summary and the
     whole account as the bot would trade it."""
@@ -230,7 +260,7 @@ def run_many(
         per_symbol = {s: len(r[name]) for s, r in zip(symbols, results, strict=True)}
         v = write_report(
             out / name, st, cal, symbols, first, last, cands, configured, wf, args.demo,
-            per_symbol, profile=name,
+            per_symbol, profile=name, coverage=coverage,
         )  # fmt: skip
         rows.append(StrategyRow(name, v, [t.candidate.r for t in wf.oos_taken]))
     base = load_settings(args.config, args.overrides, apply_strategy=False)
@@ -320,11 +350,13 @@ def main() -> None:
             results = list(pool.map(_run_symbol, jobs))
     else:
         results = [_run_symbol(j) for j in jobs]
+    coverage = {s: cov for s, (_, cov) in zip(symbols, results, strict=True)}
+    outs = [r for r, _ in results]
     if names:
-        run_many(args, settings, cal, symbols, first, last, insts, results, names)
+        run_many(args, settings, cal, symbols, first, last, insts, outs, names, coverage)
         return
-    per_symbol = {s: len(r[""]) for s, r in zip(symbols, results, strict=True)}
-    cands = sorted((c for r in results for c in r[""]), key=lambda c: c.signal_ts)
+    per_symbol = {s: len(r[""]) for s, r in zip(symbols, outs, strict=True)}
+    cands = sorted((c for r in outs for c in r[""]), key=lambda c: c.signal_ts)
     start_equity = float(settings.account.paper_starting_balance)
     configured = simulate_portfolio(
         cands, settings, cal, settings.scoring.min_score, settings.scoring.min_rr, start_equity
@@ -346,6 +378,7 @@ def main() -> None:
         args.demo,
         per_symbol,
         profile=args.overrides.stem if args.overrides else None,
+        coverage=coverage,
     )
     print(f"{v.label}: {v.explanation}\nreport: {out / 'README.md'}")
 

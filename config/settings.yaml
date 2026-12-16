@@ -394,3 +394,15 @@ diagnostics:
   export_days: 30
   exports_kept: 5
   upload_branch: diagnostics
+
+# ---------------------------------------------------------------- recording for backtests
+# Order-book iceberg events and options GEX snapshots have no historical download. The app
+# records them (kilobytes a day) and uploads complete days to the 'recordings' branch;
+# the real-data backtest then uses them for those days.
+recording:
+  enabled: true
+  dir: recordings
+  upload: true
+  branch: recordings
+  upload_interval_s: 3600
+  keep_days: 14

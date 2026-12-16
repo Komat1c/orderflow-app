@@ -17,6 +17,7 @@ Endpoints
   GET  /api/gh                real-data backtests on GitHub: runs and reports
   GET  /api/gh/report?name=   one report (Markdown + equity curve)
   POST /api/gh/run            start a real-data backtest on GitHub
+  GET  /api/recording         icebergs/GEX recorded for backtests; POST .../upload uploads now
   GET  /api/diagnostics       recent warnings/errors and the diagnostics exports
   POST /api/diagnostics/export   build a diagnostics zip (secrets removed)
   GET  /api/diagnostics/file?name=  download one export
@@ -41,7 +42,7 @@ import mimetypes
 import os
 import secrets
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import Enum
 from pathlib import Path
@@ -488,6 +489,9 @@ class Api:
                 return await gh_view(rt)
             if parts == ["diagnostics"]:
                 return ok(diagnostics_view(rt))
+            if parts == ["recording"]:
+                rec = getattr(rt, "recorder", None)
+                return ok(rec.stats(datetime.now(UTC)) if rec else {"enabled": False})
             if parts == ["diagnostics", "file"]:
                 export = diagnostics.export_path(rt.data_dir, query.get("name", [""])[0])
                 if export is None:
@@ -502,6 +506,17 @@ class Api:
             return bad("not found", 404)
         if method != "POST":
             return bad("method not allowed", 405)
+        if parts == ["recording", "upload"]:
+            rec = getattr(rt, "recorder", None)
+            if rec is None:
+                return bad("recording is off (it only runs on real market data)")
+            up = GitHubUploads(rt.s.github)
+            if not up.configured:
+                return bad("Add a GitHub token in Settings to upload recordings.")
+            n = await rec.upload(up, datetime.now(UTC))
+            if rec.last_error:
+                return bad(rec.last_error)
+            return ok({"uploaded": n})
         if parts == ["diagnostics", "export"]:
             app_info = {k: str(v)[:80] for k, v in payload.items() if k in ("app_version", "build")}
             built = await asyncio.to_thread(diagnostics.build_export, rt, app_info)

@@ -123,8 +123,9 @@ def verdict(wf: WalkForward, settings: Settings, ci: tuple[float, float] | None)
 
 
 def warnings(
-    wf: WalkForward, configured: Stats, cands: Sequence[Candidate], demo: bool
-) -> list[str]:
+    wf: WalkForward, configured: Stats, cands: Sequence[Candidate], demo: bool,
+    coverage: dict[str, dict[str, int]] | None = None,
+) -> list[str]:  # fmt: skip
     out = []
     oos = [t.candidate.r for t in wf.oos_taken]
     oos_e = sum(oos) / len(oos) if oos else 0.0
@@ -139,12 +140,18 @@ def warnings(
             f"{wf.is_expectancy:+.3f}R, but out of sample only {oos_e:+.3f}R. Expect live "
             "results closer to the out-of-sample figure, or worse."
         )
-    out.append(
-        f"{wf.combos_tried} threshold combinations were tried. The more you try, the more "
-        "a good-looking result can be luck; trust the out-of-sample numbers, not the best "
-        "in-sample ones, and do not keep re-tuning to the same data."
-    )
-    defaults = sum(f.chosen_from != "grid" for f in wf.folds)
+    if wf.combos_tried > 1:
+        out.append(
+            f"{wf.combos_tried} threshold combinations were tried. The more you try, the more "
+            "a good-looking result can be luck; trust the out-of-sample numbers, not the best "
+            "in-sample ones, and do not keep re-tuning to the same data."
+        )
+    else:
+        out.append(
+            "Thresholds were fixed in advance (nothing tuned), so the whole period is "
+            "out-of-sample. Do not change them after seeing this result."
+        )
+    defaults = sum(f.chosen_from.startswith("default") for f in wf.folds)
     if defaults:
         out.append(
             f"{defaults} fold(s) had too few training trades and fell back to the "
@@ -155,15 +162,28 @@ def warnings(
             f"The configured thresholds produced only {configured.trades} trades: "
             "statistics on so few trades are very noisy."
         )
-    if all(c.tags.get("gex") == "unknown" for c in cands):
+    cov = coverage or {}
+    total = sum(c.get("days", 0) for c in cov.values())
+    ice = sum(c.get("iceberg_days", 0) for c in cov.values())
+    gex = sum(c.get("gex_days", 0) for c in cov.values())
+    if all(c.tags.get("gex") == "unknown" for c in cands) and not gex:
         out.append(
-            "No GEX history was available, so the gamma component was missing (its "
-            "weight was redistributed). Save `gex_snapshot` files going forward to test it."
+            "No options (GEX) history for this period, so the gamma component was missing "
+            "(its weight was redistributed). The app records GEX from now on; backtests of "
+            "recorded days will include it."
         )
-    out.append(
-        "No order-book history is available, so iceberg confirmation of absorption "
-        "is absent in backtests (it is used live)."
-    )
+    elif total:
+        out.append(f"Options GEX from the app's recordings on {gex} of {total} symbol-days.")
+    if ice:
+        out.append(
+            f"Order-book icebergs from the app's recordings (Bybit book) on {ice} of {total} "
+            "symbol-days; the other days had no iceberg confirmation of absorption."
+        )
+    else:
+        out.append(
+            "No order-book history for this period, so iceberg confirmation of absorption "
+            "is absent (it is used live). The app records icebergs from now on."
+        )
     return out
 
 
@@ -180,6 +200,7 @@ def write_report(
     demo: bool,
     per_symbol: dict[str, int],
     profile: str | None = None,
+    coverage: dict[str, dict[str, int]] | None = None,
 ) -> Verdict:
     out_dir.mkdir(parents=True, exist_ok=True)
     bt, sc, p = settings.backtest, settings.scoring, settings.execution.paper
@@ -273,7 +294,7 @@ def write_report(
         "",
         "## Warnings",
         "",
-        *[f"- {w}" for w in warnings(wf, cfg_stats, cands, demo)],
+        *[f"- {w}" for w in warnings(wf, cfg_stats, cands, demo, coverage)],
         "",
         "## Breakdown by setup type (configured thresholds)",
         "",

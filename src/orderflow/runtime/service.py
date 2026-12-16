@@ -44,8 +44,9 @@ from orderflow.modules.scoring import TradeSignal, log_decision, score_setup
 from orderflow.pipeline.replay import HistoryBuilder, ScanResult, scan_and_analyze
 from orderflow.runtime.arena import StrategyArena
 from orderflow.runtime.feeds import BinanceFeed, BybitFeed, Feed, SyntheticFeed
-from orderflow.runtime.github_backtest import GitHubBacktests
+from orderflow.runtime.github_backtest import GitHubBacktests, GitHubUploads
 from orderflow.runtime.notifier import TelegramNotifier
+from orderflow.runtime.recorder import Recorder
 from orderflow.runtime.screener import ScreenResult, screen
 
 log = logging.getLogger("orderflow.runtime")
@@ -142,6 +143,12 @@ class Runtime:
         self.multi_strategy_live_override: bool | None = None
         self.github: GitHubBacktests | None = None  # created on first use (api.gh_client)
         self.overrides_path: Path | None = None  # the app's choices file (for diagnostics)
+        # Recording for future backtests: real market data only, never the synthetic feed.
+        self.recorder: Recorder | None = (
+            Recorder(data_dir, settings.recording)
+            if settings.recording.enabled and settings.runtime.feed is not FeedKind.SYNTHETIC
+            else None
+        )
         self.fast_start_override: bool | None = None
         self.paper: PaperBroker | None = None
         self.started: datetime | None = None
@@ -306,6 +313,8 @@ class Runtime:
         if book is not None and sym in self.icebergs:
             for ev in self.icebergs[sym].on_book(book, update.ts):
                 log.info("iceberg %s @ %s (%s refreshes)", sym, ev.price, ev.refreshes)
+                if self.recorder is not None:
+                    self.recorder.iceberg(sym, self.venue.value, ev)
 
     # ------------------------------------------------------------------ scanning
 
@@ -551,6 +560,18 @@ class Runtime:
             except Exception as exc:  # noqa: BLE001 - keep running; next pass retries
                 log.warning("reconcile failed: %s", exc)
 
+    async def _recording_upload_loop(self) -> None:
+        """Upload complete days of recordings to GitHub, hourly; also prunes old files."""
+        assert self.recorder is not None
+        cfg = self.s.recording
+        while True:
+            await asyncio.sleep(cfg.upload_interval_s)
+            up = GitHubUploads(self.s.github)
+            if cfg.upload and up.configured:
+                await self.recorder.upload(up, datetime.now(UTC))
+            else:
+                self.recorder.prune(datetime.now(UTC))
+
     async def _account_history_loop(self) -> None:
         """Positions closed on the account by anything other than the bot."""
         assert self.engine is not None
@@ -586,6 +607,8 @@ class Runtime:
                     quotes, spot, prov = await client.fetch_with_provider(cur)
                     self.gex[cur] = compute_gex(cur, quotes, spot, self.now(), self.s.gex)
                     self.gex_provider[cur] = prov
+                    if self.recorder is not None:
+                        self.recorder.gex(self.gex[cur], str(prov))
                 except Exception as exc:  # noqa: BLE001 - optional context
                     log.warning("GEX %s failed: %s", cur, exc)
             await asyncio.sleep(self.s.gex.refresh_minutes * 60)
@@ -682,6 +705,8 @@ class Runtime:
                 tg.create_task(self._tick_loop())
                 tg.create_task(self._reconcile_loop())
                 tg.create_task(self._account_history_loop())
+                if self.recorder is not None:
+                    tg.create_task(self._recording_upload_loop())
                 tg.create_task(self.notifier.run())
                 if self.s.gex.enabled and isinstance(self.feed, BinanceFeed | BybitFeed):
                     tg.create_task(self._gex_loop())

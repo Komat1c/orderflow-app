@@ -28,17 +28,23 @@ from __future__ import annotations
 
 import logging
 import math
+from collections import deque
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from typing import TYPE_CHECKING
 
 from orderflow.core.config import Settings, parse_interval
 from orderflow.core.models import Instrument, Trade
 from orderflow.core.sessions import SessionCalendar
-from orderflow.modules.absorption import AbsorptionStatus
+from orderflow.modules.absorption import AbsorptionStatus, IcebergEvent
+from orderflow.modules.gex import GexResult
 from orderflow.modules.scoring import TradeSignal, score_setup
 from orderflow.pipeline.replay import HistoryBuilder, ScanResult, scan_and_analyze
+
+if TYPE_CHECKING:
+    from orderflow.backtest.data import Recordings
 
 log = logging.getLogger(__name__)
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -217,13 +223,18 @@ def simulate_strategies(
     trades: Iterable[Trade],
     evaluate_from: datetime,
     mirror: float = 0.0,
+    recordings: Recordings | None = None,
 ) -> dict[str, list[Candidate]]:
     """Replay one symbol ONCE and score every strategy on the same scans.
 
     The market analysis (scanner, profiles, footprint, ...) runs once per bar close with the
     first strategy's settings; each strategy then applies its own scoring, study floor and
     fill model and keeps its own open brackets. All strategies must share the analysis
-    settings (see SCAN_SECTIONS), which every bundled profile does."""
+    settings (see SCAN_SECTIONS), which every bundled profile does.
+
+    ``recordings``: icebergs and GEX recorded live by the app. Each scan sees only what had
+    happened by then, as the live bot would: the latest icebergs (on days the order book was
+    recorded) and the latest GEX snapshot; scoring rejects GEX older than its staleness limit."""
     if not strategies:
         return {}
     names = list(strategies)
@@ -245,6 +256,9 @@ def simulate_strategies(
     warm = max(base.scanner.atr_period_sessions, max(base.scanner.lookback_sessions) + 1)
     next_scan: datetime | None = None
     last: Trade | None = None
+    ice_buf: deque[IcebergEvent] = deque(maxlen=base.iceberg.max_events_kept)
+    ice_i = gex_i = 0
+    latest_gex: GexResult | None = None
     for t in trades:
         hb.on_trade(t)
         last = t
@@ -266,7 +280,19 @@ def simulate_strategies(
         next_scan = t.ts - (t.ts - _EPOCH) % interval + interval
         if t.ts < evaluate_from or len(hb.session_bars) < warm:
             continue
-        result = scan_and_analyze(hb.snapshot(closed_bars_only=True), base, cal)
+        icebergs: list[IcebergEvent] | None = None
+        if recordings is not None:  # only what was known at this moment
+            while ice_i < len(recordings.icebergs) and recordings.icebergs[ice_i].ts <= t.ts:
+                ice_buf.append(recordings.icebergs[ice_i])
+                ice_i += 1
+            while gex_i < len(recordings.gex) and recordings.gex[gex_i].ts <= t.ts:
+                latest_gex = recordings.gex[gex_i]
+                gex_i += 1
+            if t.ts.astimezone(UTC).date() in recordings.iceberg_days:
+                icebergs = list(ice_buf)
+        result = scan_and_analyze(
+            hb.snapshot(closed_bars_only=True), base, cal, icebergs, latest_gex
+        )
         if result is None:
             continue
         for tr in tracks.values():

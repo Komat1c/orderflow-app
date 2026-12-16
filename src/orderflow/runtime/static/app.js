@@ -674,7 +674,27 @@ function ghRunLine(r) {
     <div class="sub">${esc(r.title || "")}</div><div class="sub">${time(r.started)} · ${mins} min</div></div>`;
 }
 
+async function refreshRecording() {
+  let r;
+  try { r = await api("recording"); } catch (e) { return; }
+  if (!r.enabled) { $("recLine").textContent = "Recording for backtests: off (only on real market data)."; return; }
+  const since = r.since_start || {};
+  $("recLine").innerHTML = `Recording order-book icebergs and options GEX for future backtests: ${r.days_on_phone} day${r.days_on_phone === 1 ? "" : "s"} on the phone`
+    + ` (${since.icebergs || 0} icebergs, ${since.gex || 0} GEX snapshots since start) · ${r.uploaded_total} file${r.uploaded_total === 1 ? "" : "s"} uploaded, ${r.pending_upload} waiting`
+    + (r.last_error ? ` · <span class="neg">upload failed: ${esc(r.last_error)}</span>` : "")
+    + (r.pending_upload ? ` <button class="small-btn" id="recUpload">Upload now</button>` : "");
+}
+
+document.body.addEventListener("click", async (ev) => {
+  if (ev.target.id !== "recUpload") return;
+  ev.target.disabled = true;
+  try { const r = await api("recording/upload", "POST", {}); toast(`Uploaded ${r.uploaded} file${r.uploaded === 1 ? "" : "s"}`); }
+  catch (e) { toast(e.message); }
+  refreshRecording();
+});
+
 async function refreshGh() {
+  refreshRecording();
   let d;
   try { d = await api("gh"); } catch (e) { $("ghRuns").innerHTML = `<p class="muted">Could not load: ${esc(e.message)}</p>`; return; }
   $("ghSetup").hidden = d.configured;

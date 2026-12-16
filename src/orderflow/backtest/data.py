@@ -16,17 +16,21 @@ from __future__ import annotations
 import csv
 import gzip
 import io
+import json
 import logging
 import zipfile
 from collections.abc import Iterable, Iterator
-from dataclasses import replace
-from datetime import date, timedelta
+from dataclasses import dataclass, replace
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import httpx
 
 from orderflow.core.models import Instrument, Side, Trade, ms_to_utc
+from orderflow.modules.absorption import IcebergEvent
+from orderflow.modules.gex import GammaRegime, GexResult, StrikeGex
 
 log = logging.getLogger(__name__)
 
@@ -196,3 +200,74 @@ def mirror_trades(trades: Iterable[Trade], mirror: Decimal) -> Iterator[Trade]:
             )
         flipped = Side.SELL if t.aggressor is Side.BUY else Side.BUY
         yield replace(t, price=price, aggressor=flipped)
+
+
+# ----------------------------------------------------------- recordings made by the app
+
+
+@dataclass(frozen=True)
+class Recordings:
+    """Order-book icebergs and options GEX recorded live by the app, for one symbol."""
+
+    icebergs: list[IcebergEvent]  # sorted by ts
+    gex: list[GexResult]  # sorted by ts
+    iceberg_days: set[date]  # days with an iceberg file (an empty day still had the book)
+    gex_days: set[date]
+
+
+def _read_lines(base: Path) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for path in (base.with_suffix(".jsonl.gz"), base.with_suffix(".jsonl")):
+        if path.exists():
+            opener = gzip.open if path.suffix == ".gz" else open
+            with opener(path, "rt", encoding="utf-8") as fh:
+                rows += [json.loads(line) for line in fh if line.strip()]
+            break
+    return rows
+
+
+def _iceberg(r: dict[str, Any]) -> IcebergEvent:
+    return IcebergEvent(
+        Side(r["side"]), Decimal(r["price"]), Decimal(r["executed"]),
+        Decimal(r["displayed_peak"]), int(r["refreshes"]),
+        datetime.fromisoformat(r["first_ts"]), datetime.fromisoformat(r["ts"]),
+    )  # fmt: skip
+
+
+def _gex(r: dict[str, Any]) -> GexResult:
+    def d(x: Any) -> Decimal | None:
+        return None if x is None else Decimal(x)
+
+    return GexResult(
+        currency=r["currency"], ts=datetime.fromisoformat(r["ts"]), spot=Decimal(r["spot"]),
+        options_used=int(r["options_used"]), net_gex=float(r["net_gex"]),
+        gross_gex=float(r["gross_gex"]), regime=GammaRegime(r["regime"]),
+        zero_gamma=d(r.get("zero_gamma")), call_wall=d(r.get("call_wall")),
+        put_wall=d(r.get("put_wall")),
+        top_strikes=tuple(StrikeGex(Decimal(k), float(c), float(p))
+                          for k, c, p in r.get("top_strikes", [])),
+        assumptions=f"recorded live ({r.get('provider', '?')})",
+    )  # fmt: skip
+
+
+def load_recordings(
+    root: Path, symbol: str, currency: str | None, first: date, last: date
+) -> Recordings:
+    """Recordings for ``first..last`` (UTC days). Missing days simply aren't covered."""
+    ice: list[IcebergEvent] = []
+    gex: list[GexResult] = []
+    ice_days: set[date] = set()
+    gex_days: set[date] = set()
+    for d in days(first, last):
+        rows = _read_lines(root / "icebergs" / symbol / d.isoformat())
+        if rows or (root / "icebergs" / symbol / f"{d.isoformat()}.jsonl.gz").exists():
+            ice_days.add(d)
+            ice += [_iceberg(r) for r in rows]
+        if currency:
+            g = _read_lines(root / "gex" / currency / d.isoformat())
+            if g:
+                gex_days.add(d)
+                gex += [_gex(r) for r in g]
+    return Recordings(
+        sorted(ice, key=lambda e: e.ts), sorted(gex, key=lambda g: g.ts), ice_days, gex_days
+    )

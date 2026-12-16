@@ -57,6 +57,18 @@ jobs:
           key: aggtrades-compact-${{ github.run_id }}
           restore-keys: aggtrades-compact-
 
+      # Order-book icebergs and options GEX recorded by the app (see runtime/recorder.py).
+      - name: Fetch app recordings
+        run: |
+          if git ls-remote --exit-code --heads origin recordings >/dev/null 2>&1; then
+            git fetch --depth 1 origin recordings
+            mkdir -p data
+            git archive FETCH_HEAD recordings | tar -x -C data/ || true
+            echo "recordings: $(find data/recordings -type f 2>/dev/null | wc -l) files"
+          else
+            echo "no recordings branch yet"
+          fi
+
       - name: Run backtest
         env:
           SYMBOLS: ${{ inputs.symbols }}
